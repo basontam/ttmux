@@ -1,0 +1,134 @@
+﻿import React, { useEffect, useState } from 'react'
+
+interface ClaudeState {
+  sessionId: string | null
+  jsonlPath: string | null
+  model: string | null
+  isWorking: boolean
+  currentTool: string | null
+  toolUseCount: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheCreationTokens: number
+  contextTokens: number
+  contextLimit: number
+  hookContextWindowSize?: number
+  hookUsedPercentage?: number
+  hookCostUsd?: number
+  todos: { content: string; status: string }[]
+  gitBranch: string | null
+}
+
+interface Props {
+  paneId: number | null
+  cwd: string
+}
+
+export default function ClaudeUsageBar({ paneId, cwd }: Props) {
+  const [state, setState] = useState<ClaudeState | null>(null)
+
+  // bind/unbind on paneId or cwd change
+  useEffect(() => {
+    if (paneId == null || !cwd) {
+      setState(null)
+      return
+    }
+    let cancelled = false
+    window.ttmux?.claude?.bind(paneId, cwd).then((s: ClaudeState) => {
+      if (!cancelled) setState(s)
+    })
+    return () => { cancelled = true }
+  }, [paneId, cwd])
+
+  // 订阅推送更新
+  useEffect(() => {
+    if (!window.ttmux?.claude?.onUpdate) return
+    const handler = (states: Record<number, ClaudeState>) => {
+      if (paneId != null && states[paneId]) {
+        setState(states[paneId])
+      }
+    }
+    window.ttmux.claude.onUpdate(handler)
+  }, [paneId])
+
+  if (!state || !state.sessionId) {
+    return null  // 没有 Claude 会话，不显示
+  }
+
+  const totalOutput = state.outputTokens
+  const ctxLimit = state.hookContextWindowSize || state.contextLimit
+  const ctxRatio = state.hookUsedPercentage != null
+    ? state.hookUsedPercentage / 100
+    : (ctxLimit > 0 ? state.contextTokens / ctxLimit : 0)
+  const ctxPct = (ctxRatio * 100).toFixed(0)
+
+  const ctxColor = ctxRatio > 0.9 ? 'text-red-400' : ctxRatio > 0.7 ? 'text-yellow-400' : 'text-green-400'
+  const barFilled = Math.max(0, Math.min(10, Math.round(ctxRatio * 10)))
+
+  const todoProgress = state.todos.length > 0
+    ? `${state.todos.filter(t => t.status === 'completed').length}/${state.todos.length}`
+    : null
+
+  return (
+    <div className="h-6 flex items-center gap-3 px-3 bg-surface border-t border-border-subtle text-[11px] text-text-muted select-none">
+      {/* Claude 模型 */}
+      {state.model && (
+        <span className="flex items-center gap-1">
+          <span className="text-accent">●</span>
+          <span>{shortenModel(state.model)}</span>
+        </span>
+      )}
+
+      {/* 上下文使用 */}
+      <span className={`flex items-center gap-1 ${ctxColor}`} title={`${state.contextTokens.toLocaleString()} / ${ctxLimit.toLocaleString()} tokens`}>
+        <span className="font-mono text-[10px]">
+          [{('█'.repeat(barFilled) + '░'.repeat(10 - barFilled))}]
+        </span>
+        <span>{ctxPct}%</span>
+      </span>
+
+      {/* 总输出 tokens */}
+      <span title={`Context: ${state.contextTokens.toLocaleString()} tokens\nOutput (cumulative): ${state.outputTokens.toLocaleString()}\nCache read: ${state.cacheReadTokens.toLocaleString()}\nCache create: ${state.cacheCreationTokens.toLocaleString()}`}>
+        Out {formatTokens(totalOutput)}
+      </span>
+
+      {/* 当前工具 */}
+      {state.currentTool && (
+        <span className="text-blue-400">⚙ {state.currentTool}</span>
+      )}
+
+      {/* Todo 进度 */}
+      {todoProgress && (
+        <span className="text-purple-400">✓ {todoProgress}</span>
+      )}
+
+      {/* Cost */}
+      {state.hookCostUsd != null && (
+        <span className="text-yellow-300">${state.hookCostUsd.toFixed(2)}</span>
+      )}
+
+      {/* Session ID (短) */}
+      <span className="ml-auto text-text-placeholder truncate" title={state.jsonlPath || ''}>
+        {state.sessionId?.slice(0, 8)}
+      </span>
+    </div>
+  )
+}
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+
+function shortenModel(m: string): string {
+  // claude-opus-4-6 → opus-4-6
+  return m.replace(/^claude-/, '').replace(/\[1m\]/, '·1M')
+}
+
+declare global {
+  interface Window {
+    ttmux: any
+  }
+}

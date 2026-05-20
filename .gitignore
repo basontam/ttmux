@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+release/
+target/
+
+# OS files
+.DS_Store
+Thumbs.db
+$null
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+dev_log.txt
+pkg_log.txt
+package_log.txt
+
+# Environment
+.env
+.env.local
+
+# Packaged output (not source)
+D:\ttmux-build/
+D:\ttmux-test/
+
+# Lock file (optional - remove this line if you want to track it)
+# package-lock.json
+
+# Temporary files
+*.tmp
+~$*

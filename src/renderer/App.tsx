@@ -1,0 +1,530 @@
+import React, { useState, useCallback, useEffect, createContext, useContext } from 'react'
+import { themes, ThemeName } from './utils/themeConfig'
+import TitleBar from './components/TitleBar'
+import Sidebar from './components/Sidebar'
+import SplitContainer from './components/SplitContainer'
+import NotificationPanel from './components/NotificationPanel'
+import RightPanel, { RightPaneType } from './components/RightPanel'
+import CommandPalette from './components/CommandPalette'
+import SettingsPanel from './components/SettingsPanel'
+import ClaudeUsageBar from './components/ClaudeUsageBar'
+import { useHotkeys } from './hooks/useHotkeys'
+
+export interface Workspace {
+  id: number
+  name: string
+  splits: SplitNode
+  activePaneId: number
+  notification?: string
+  unread: boolean
+  gitBranch?: string
+  cwd?: string
+}
+
+export type SplitNode =
+  | { type: 'leaf'; paneId: number }
+  | { type: 'split'; direction: 'horizontal' | 'vertical'; ratio: number; first: SplitNode; second: SplitNode }
+
+export interface PaneInfo {
+  id: number
+  ptyId: number | null
+  title: string
+  cwd: string
+  type: 'terminal' | 'browser'
+  url?: string
+}
+
+export interface Notification {
+  id: number
+  workspaceId: number
+  paneId: number
+  title: string
+  body: string
+  timestamp: number
+  read: boolean
+  agent?: string
+}
+
+let nextWorkspaceId = 1
+let nextPaneId = 1
+let nextNotifId = 1
+
+const initialWs = createWorkspace('Terminal')
+const initialPane: PaneInfo = { id: initialWs.activePaneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal' }
+
+// ─── Theme Context ───
+export const ThemeContext = createContext<{ theme: ThemeName; setTheme: (t: ThemeName) => void }>({
+  theme: 'light',
+  setTheme: () => {},
+})
+export const useTheme = () => useContext(ThemeContext)
+
+export default function App() {
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([initialWs])
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState(initialWs.id)
+  const [sidebarVisible, setSidebarVisible] = useState(true)
+  const [notifications, setNotifications] = useState<Notification[]>([])
+  const [notifPanelOpen, setNotifPanelOpen] = useState(false)
+  const [panes, setPanes] = useState<Map<number, PaneInfo>>(new Map([[initialPane.id, initialPane]]))
+  const [rightPaneType, setRightPaneType] = useState<RightPaneType>(null)
+  const [selectedFile, setSelectedFile] = useState<string>('')
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [currentTheme, setCurrentTheme] = useState<ThemeName>('light')
+  const [defaultAgent, setDefaultAgent] = useState<string>('claude-internal')
+
+  // 加载主题配置 + defaultAgent
+  useEffect(() => {
+    const applyTheme = (t: ThemeName) => {
+      setCurrentTheme(t)
+      document.documentElement.setAttribute('data-theme', t)
+    }
+    if (window.ttmux?.config?.load) {
+      window.ttmux.config.load().then((cfg: any) => {
+        const t = cfg?.theme === 'dark' ? 'dark' : 'light'
+        applyTheme(t)
+        if (cfg?.defaultAgent) setDefaultAgent(cfg.defaultAgent)
+      })
+    } else {
+      applyTheme('light')
+    }
+    // 监听设置保存后的配置更新
+    const onConfigUpdated = (e: any) => {
+      const cfg = e.detail
+      if (cfg?.defaultAgent) setDefaultAgent(cfg.defaultAgent)
+    }
+    window.addEventListener('ttmux:config-updated', onConfigUpdated)
+    return () => window.removeEventListener('ttmux:config-updated', onConfigUpdated)
+  }, [])
+
+  const handleSetTheme = useCallback((t: ThemeName) => {
+    setCurrentTheme(t)
+    document.documentElement.setAttribute('data-theme', t)
+  }, [])
+
+  const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
+  if (!activeWorkspace) return <div className="h-full bg-term-bg" />
+
+  // ─── 工作区 ───
+  const addWorkspace = useCallback(() => {
+    const ws = createWorkspace(`Workspace ${nextWorkspaceId}`)
+    const pane: PaneInfo = { id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal' }
+    setPanes(prev => new Map(prev).set(pane.id, pane))
+    setWorkspaces(prev => [...prev, ws])
+    setActiveWorkspaceId(ws.id)
+  }, [])
+
+  const closeWorkspace = useCallback((id: number) => {
+    setWorkspaces(prev => {
+      const filtered = prev.filter(w => w.id !== id)
+      if (filtered.length === 0) return prev
+      if (id === activeWorkspaceId) {
+        setActiveWorkspaceId(filtered[filtered.length - 1].id)
+      }
+      return filtered
+    })
+  }, [activeWorkspaceId])
+
+  // ─── 分屏 ───
+  const splitPane = useCallback((direction: 'horizontal' | 'vertical') => {
+    const paneId = nextPaneId++
+    const newPane: PaneInfo = { id: paneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal' }
+    setPanes(prev => new Map(prev).set(paneId, newPane))
+
+    setWorkspaces(prev => prev.map(ws => {
+      if (ws.id !== activeWorkspaceId) return ws
+      return { ...ws, splits: splitNodeAt(ws.splits, ws.activePaneId, direction, paneId), activePaneId: paneId }
+    }))
+  }, [activeWorkspaceId])
+
+  // 从指定 pane 分屏（用于 PaneHeader 按钮）
+  const splitPaneFrom = useCallback((sourcePaneId: number, direction: 'horizontal' | 'vertical') => {
+    const paneId = nextPaneId++
+    const newPane: PaneInfo = { id: paneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal' }
+    setPanes(prev => new Map(prev).set(paneId, newPane))
+    setWorkspaces(prev => prev.map(ws => {
+      if (ws.id !== activeWorkspaceId) return ws
+      return { ...ws, splits: splitNodeAt(ws.splits, sourcePaneId, direction, paneId), activePaneId: paneId }
+    }))
+  }, [activeWorkspaceId])
+
+  // 关闭指定 pane（如果是最后一个则不允许关闭）
+  const closePaneById = useCallback((paneId: number) => {
+    setWorkspaces(prev => prev.map(ws => {
+      if (ws.id !== activeWorkspaceId) return ws
+      const result = removeLeaf(ws.splits, paneId)
+      if (!result) return ws  // 只剩一个 pane 时拒绝关闭
+      const newActiveId = ws.activePaneId === paneId ? findFirstLeaf(result) : ws.activePaneId
+      return { ...ws, splits: result, activePaneId: newActiveId ?? ws.activePaneId }
+    }))
+    setPanes(prev => {
+      const next = new Map(prev)
+      next.delete(paneId)
+      return next
+    })
+  }, [activeWorkspaceId])
+
+  // 把 pane 转为终端（替换 browser pane）
+  const convertToTerminal = useCallback((paneId: number) => {
+    setPanes(prev => {
+      const next = new Map(prev)
+      const p = next.get(paneId)
+      if (p) next.set(paneId, { ...p, type: 'terminal', url: undefined, ptyId: null, title: 'PowerShell' })
+      return next
+    })
+  }, [])
+
+  // ─── 自动打开浏览器分屏（OAuth/localhost）───
+  const openBrowserPane = useCallback((sourcePaneId: number, url: string) => {
+    // 查找当前工作区是否已有浏览器 pane
+    const existingBrowserPane = Array.from(panes.values()).find(p => p.type === 'browser')
+    if (existingBrowserPane) {
+      // 更新现有浏览器的 URL
+      setPanes(prev => {
+        const next = new Map(prev)
+        const p = next.get(existingBrowserPane.id)
+        if (p) next.set(p.id, { ...p, url })
+        return next
+      })
+      return
+    }
+
+    // 没有浏览器 pane → 在源 pane 右侧创建一个
+    const paneId = nextPaneId++
+    const browserPane: PaneInfo = {
+      id: paneId,
+      ptyId: null,
+      title: 'Browser',
+      cwd: '',
+      type: 'browser',
+      url,
+    }
+    setPanes(prev => new Map(prev).set(paneId, browserPane))
+    setWorkspaces(prev => prev.map(ws => {
+      if (ws.id !== activeWorkspaceId) return ws
+      return { ...ws, splits: splitNodeAt(ws.splits, sourcePaneId, 'horizontal', paneId) }
+    }))
+  }, [activeWorkspaceId, panes])
+
+  // 手动打开浏览器（PaneHeader 🌐 按钮）
+  const openBrowserManually = useCallback((sourcePaneId: number) => {
+    openBrowserPane(sourcePaneId, 'about:blank')
+  }, [openBrowserPane])
+
+  // ─── 通知 ───
+  const addNotification = useCallback((workspaceId: number, paneId: number, title: string, body: string, agent?: string) => {
+    const notif: Notification = {
+      id: nextNotifId++,
+      workspaceId, paneId, title, body,
+      timestamp: Date.now(),
+      read: false,
+      agent,
+    }
+    setNotifications(prev => [notif, ...prev])
+    setWorkspaces(prev => prev.map(ws =>
+      ws.id === workspaceId ? { ...ws, unread: true, notification: body } : ws
+    ))
+    // 触发系统 Toast
+    window.ttmux?.notify?.toast(title, body)
+  }, [])
+
+  // ─── 切换右侧面板 ───
+  const toggleRightPane = useCallback((type: RightPaneType) => {
+    setRightPaneType(prev => prev === type ? null : type)
+  }, [])
+
+  // ─── 快捷键 ───
+  useHotkeys({
+    'ctrl+shift+t': addWorkspace,
+    'ctrl+shift+d': () => splitPane('horizontal'),
+    'ctrl+shift+e': () => splitPane('vertical'),
+    'ctrl+shift+b': () => setSidebarVisible(v => !v),
+    'ctrl+shift+i': () => setNotifPanelOpen(v => !v),
+    'ctrl+shift+w': () => closeWorkspace(activeWorkspaceId),
+    'ctrl+shift+f': () => toggleRightPane('files'),
+    'ctrl+shift+g': () => toggleRightPane('diff'),
+    'ctrl+shift+v': () => toggleRightPane('vault'),
+    'ctrl+shift+p': () => setPaletteOpen(true),
+    'ctrl+,': () => setSettingsOpen(true),
+    'ctrl+1': () => workspaces[0] && setActiveWorkspaceId(workspaces[0].id),
+    'ctrl+2': () => workspaces[1] && setActiveWorkspaceId(workspaces[1].id),
+    'ctrl+3': () => workspaces[2] && setActiveWorkspaceId(workspaces[2].id),
+    'ctrl+4': () => workspaces[3] && setActiveWorkspaceId(workspaces[3].id),
+  })
+
+  // ─── 文件选择 → 自动切到 preview ───
+  const handleFileSelect = useCallback((path: string) => {
+    setSelectedFile(path)
+    setRightPaneType('preview')
+  }, [])
+
+  // ─── 双击 Vault 会话 → cd + 恢复 Claude 会话 ───
+  const handleResumeSession = useCallback((session: any) => {
+    if (!session?.cwd || !session?.sessionId) return
+    const folder: string = session.cwd
+    const sessionId: string = session.sessionId
+    // 使用设置中的 defaultAgent（强制用用户选择的 agent 恢复）
+    const cmdName: string = defaultAgent
+    const wsId = activeWorkspaceId
+    setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
+    setRightPaneType('files')
+    const ws = workspaces.find(w => w.id === wsId)
+    if (ws) {
+      const pane = panes.get(ws.activePaneId)
+      if (pane?.ptyId != null) {
+        const isWindows = navigator.platform.toLowerCase().includes('win')
+        const cdCmd = isWindows ? `cd /d "${folder}"\r` : `cd "${folder}"\r`
+        window.ttmux.pty.write(pane.ptyId, cdCmd)
+        // 等 cd 处理完毕后跑 resume
+        setTimeout(() => {
+          try { window.ttmux.pty.write(pane.ptyId!, `${cmdName} --resume ${sessionId}\r`) } catch {}
+        }, 300)
+      }
+    }
+    try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
+  }, [activeWorkspaceId, workspaces, panes, defaultAgent])
+
+  // ─── 监听应用菜单事件（来自主进程 File/Edit/View 菜单）───
+  useEffect(() => {
+    const menu: any = (window as any).ttmux?.menu
+    if (!menu?.on) return
+    const offs: Array<() => void> = []
+    offs.push(menu.on('menu:new-workspace', () => addWorkspace()))
+    offs.push(menu.on('menu:open-folder', (folder: string) => {
+      // 切换当前工作区 cwd + cd + 打开文件树
+      const wsId = activeWorkspaceId
+      setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
+      setRightPaneType('files')
+      const ws = workspaces.find(w => w.id === wsId)
+      if (ws) {
+        const pane = panes.get(ws.activePaneId)
+        if (pane?.ptyId != null) {
+          const isWindows = navigator.platform.toLowerCase().includes('win')
+          const cdCmd = isWindows ? `cd /d "${folder}"\r` : `cd "${folder}"\r`
+          window.ttmux?.pty?.write(pane.ptyId, cdCmd)
+        }
+      }
+      try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
+    }))
+    // Open Recent：cd 到目录 + 运行默认 agent -c 自动恢复对话
+    offs.push(menu.on('menu:open-recent', (folder: string) => {
+      const wsId = activeWorkspaceId
+      setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
+      setRightPaneType('files')
+      const ws = workspaces.find(w => w.id === wsId)
+      if (ws) {
+        const pane = panes.get(ws.activePaneId)
+        if (pane?.ptyId != null) {
+          const isWindows = navigator.platform.toLowerCase().includes('win')
+          const cdCmd = isWindows ? `cd /d "${folder}"\r` : `cd "${folder}"\r`
+          window.ttmux.pty.write(pane.ptyId, cdCmd)
+          // 用设置中的 defaultAgent 运行 -c（恢复当前目录最近会话）
+          setTimeout(() => {
+            try { window.ttmux.pty.write(pane.ptyId!, `${defaultAgent} -c\r`) } catch {}
+          }, 300)
+        }
+      }
+      try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
+    }))
+    offs.push(menu.on('menu:split-horizontal', () => splitPane('horizontal')))
+    offs.push(menu.on('menu:split-vertical', () => splitPane('vertical')))
+    offs.push(menu.on('menu:settings', () => setSettingsOpen(true)))
+    offs.push(menu.on('menu:command-palette', () => setPaletteOpen(true)))
+    offs.push(menu.on('menu:toggle-sidebar', () => setSidebarVisible(v => !v)))
+    offs.push(menu.on('menu:toggle-files', () => toggleRightPane('files')))
+    offs.push(menu.on('menu:toggle-diff', () => toggleRightPane('diff')))
+    offs.push(menu.on('menu:toggle-vault', () => toggleRightPane('vault')))
+    return () => { offs.forEach(fn => { try { fn() } catch {} }) }
+  }, [activeWorkspaceId, addWorkspace, splitPane, workspaces, panes, defaultAgent])
+
+  return (
+    <ThemeContext.Provider value={{ theme: currentTheme, setTheme: handleSetTheme }}>
+    <div className="h-full flex flex-col bg-term-bg text-text-primary">
+      <TitleBar onSearch={() => setPaletteOpen(true)} />
+
+      <div className="flex-1 flex overflow-hidden">
+        {sidebarVisible && (
+          <Sidebar
+            workspaces={workspaces}
+            activeId={activeWorkspaceId}
+            onSelect={(id) => {
+              setActiveWorkspaceId(id)
+              setWorkspaces(prev => prev.map(ws => ws.id === id ? { ...ws, unread: false } : ws))
+            }}
+            onAdd={addWorkspace}
+            onClose={closeWorkspace}
+            onRename={(id, name) => {
+              setWorkspaces(prev => prev.map(ws => ws.id === id ? { ...ws, name } : ws))
+            }}
+            onChangeCwd={(id, cwd) => {
+              setWorkspaces(prev => prev.map(ws => ws.id === id ? { ...ws, cwd } : ws))
+              // 自动打开文件树
+              setRightPaneType('files')
+              // 加入 Recent
+              try { (window as any).ttmux?.recent?.add?.(cwd) } catch {}
+              // 通过 PTY 写入 cd 命令切换目录（兼容 cmd / PowerShell / bash）
+              const ws = workspaces.find(w => w.id === id)
+              if (ws) {
+                const pane = panes.get(ws.activePaneId)
+                if (pane?.ptyId !== null && pane?.ptyId !== undefined) {
+                  // cmd 需要 /d 才能跨盘；PowerShell 和 bash 都接受 cd /d (PowerShell 会忽略 /d 但能 cd)
+                  // 最稳健做法：先用反引号包裹 /d，PowerShell 会当成参数；或者分两步
+                  // 直接用 `cd /d "path"` 在 cmd 中工作；PowerShell 中等价于 Set-Location 也支持
+                  // 为兼容 PowerShell，用 Push-Location 或先切盘符
+                  // 简单稳妥：发送 `Set-Location -LiteralPath "..."` 太长。改用最通用的方案：
+                  // cmd:  cd /d "D:\path"
+                  // pwsh: cd "D:\path"  (能切盘符)
+                  // 检测当前 shell 不易，直接用 cmd 的 /d 写法（pwsh 中 /d 会报警告但仍 cd 成功）
+                  const isWindows = navigator.platform.toLowerCase().includes('win')
+                  const cdCmd = isWindows
+                    ? `cd /d "${cwd}"\r`
+                    : `cd "${cwd}"\r`
+                  window.ttmux?.pty?.write(pane.ptyId, cdCmd)
+                }
+              }
+            }}
+            onSettings={() => setSettingsOpen(true)}
+            notifications={notifications}
+          />
+        )}
+
+        {/* Center Panel: Files / Diff / Preview */}
+        <RightPanel
+          visible={rightPaneType !== null}
+          type={rightPaneType}
+          cwd={activeWorkspace.cwd || ''}
+          selectedFile={selectedFile}
+          onSelectFile={handleFileSelect}
+          onChangeType={setRightPaneType}
+          onClearSelectedFile={() => setSelectedFile('')}
+          onFileInsert={(path) => {
+            const pane = panes.get(activeWorkspace.activePaneId)
+            if (pane?.ptyId !== null && pane?.ptyId !== undefined) {
+              const text = path.includes(' ') ? `"${path}"` : path
+              window.ttmux?.pty?.write(pane.ptyId, text)
+            }
+          }}
+          onResumeSession={handleResumeSession}
+        />
+
+        <div className="flex-1 h-full overflow-hidden">
+          <SplitContainer
+            node={activeWorkspace.splits}
+            panes={panes}
+            activePaneId={activeWorkspace.activePaneId}
+            onFocus={(paneId) => {
+              setWorkspaces(prev => prev.map(ws =>
+                ws.id === activeWorkspaceId ? { ...ws, activePaneId: paneId } : ws
+              ))
+            }}
+            onNotification={(paneId, title, body, agent) => {
+              addNotification(activeWorkspaceId, paneId, title, body, agent)
+            }}
+            onUrlDetected={(paneId, url, reason) => {
+              if (reason === 'localhost' || reason === 'oauth') {
+                openBrowserPane(paneId, url)
+              }
+            }}
+            onOpenBrowser={openBrowserManually}
+            onSplitPane={splitPaneFrom}
+            onClosePane={closePaneById}
+            onConvertToTerminal={convertToTerminal}
+            isSinglePane={countLeaves(activeWorkspace.splits) <= 1}
+          />
+        </div>
+
+        {notifPanelOpen && (
+          <NotificationPanel
+            notifications={notifications}
+            onClose={() => setNotifPanelOpen(false)}
+            onMarkRead={(id) => {
+              setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n))
+            }}
+            onJump={(workspaceId, paneId) => {
+              setActiveWorkspaceId(workspaceId)
+              setWorkspaces(prev => prev.map(ws =>
+                ws.id === workspaceId ? { ...ws, activePaneId: paneId, unread: false } : ws
+              ))
+              setNotifPanelOpen(false)
+            }}
+          />
+        )}
+      </div>
+
+      {/* Claude 用量状态栏 */}
+      <ClaudeUsageBar
+        paneId={activeWorkspace.activePaneId}
+        cwd={activeWorkspace.cwd || ''}
+      />
+
+      {/* 命令面板 */}
+      {paletteOpen && (
+        <CommandPalette
+          onClose={() => setPaletteOpen(false)}
+          actions={[
+            { id: 'new-ws', label: 'New Workspace', shortcut: 'Ctrl+Shift+T', run: addWorkspace },
+            { id: 'split-h', label: 'Split Horizontal', shortcut: 'Ctrl+Shift+D', run: () => splitPane('horizontal') },
+            { id: 'split-v', label: 'Split Vertical', shortcut: 'Ctrl+Shift+E', run: () => splitPane('vertical') },
+            { id: 'files', label: 'Toggle File Tree', shortcut: 'Ctrl+Shift+F', run: () => toggleRightPane('files') },
+            { id: 'diff', label: 'Toggle Diff View', shortcut: 'Ctrl+Shift+G', run: () => toggleRightPane('diff') },
+            { id: 'vault', label: 'Toggle Vault (Sessions)', shortcut: 'Ctrl+Shift+V', run: () => toggleRightPane('vault') },
+            { id: 'notif', label: 'Toggle Notifications', shortcut: 'Ctrl+Shift+I', run: () => setNotifPanelOpen(v => !v) },
+            { id: 'settings', label: 'Open Settings', shortcut: 'Ctrl+,', run: () => setSettingsOpen(true) },
+          ]}
+        />
+      )}
+
+      {/* 设置面板 */}
+      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
+    </div>
+    </ThemeContext.Provider>
+  )
+}
+
+function createWorkspace(name: string): Workspace {
+  const id = nextWorkspaceId++
+  const paneId = nextPaneId++
+  return { id, name, splits: { type: 'leaf', paneId }, activePaneId: paneId, unread: false }
+}
+
+function splitNodeAt(node: SplitNode, targetPaneId: number, direction: 'horizontal' | 'vertical', newPaneId: number): SplitNode {
+  if (node.type === 'leaf') {
+    if (node.paneId === targetPaneId) {
+      return {
+        type: 'split', direction, ratio: 0.5,
+        first: { type: 'leaf', paneId: targetPaneId },
+        second: { type: 'leaf', paneId: newPaneId },
+      }
+    }
+    return node
+  }
+  return {
+    ...node,
+    first: splitNodeAt(node.first, targetPaneId, direction, newPaneId),
+    second: splitNodeAt(node.second, targetPaneId, direction, newPaneId),
+  }
+}
+
+// 从布局树中移除指定 leaf；如果是根 leaf 则返回 null（不允许）
+function removeLeaf(node: SplitNode, paneId: number): SplitNode | null {
+  if (node.type === 'leaf') {
+    return node.paneId === paneId ? null : node
+  }
+  const first = removeLeaf(node.first, paneId)
+  const second = removeLeaf(node.second, paneId)
+  // 一个子树被删 → 用另一个子树替代当前 split
+  if (first === null && second !== null) return second
+  if (second === null && first !== null) return first
+  if (first === null && second === null) return null
+  return { ...node, first: first!, second: second! }
+}
+
+function findFirstLeaf(node: SplitNode): number | null {
+  if (node.type === 'leaf') return node.paneId
+  return findFirstLeaf(node.first) ?? findFirstLeaf(node.second)
+}
+
+function countLeaves(node: SplitNode): number {
+  if (node.type === 'leaf') return 1
+  return countLeaves(node.first) + countLeaves(node.second)
+}

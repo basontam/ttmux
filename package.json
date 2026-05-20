@@ -1,0 +1,99 @@
+{
+  "name": "ttmux",
+  "version": "0.1.0",
+  "description": "AI-native terminal multiplexer for Windows — cmux-inspired",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "build:cli": "tsc src/cli/ttmux.ts --outDir dist/cli --target ES2022 --module CommonJS --esModuleInterop --skipLibCheck",
+    "preview": "electron-vite preview",
+    "package": "npm run build && electron-builder",
+    "package:portable": "npm run build && electron-builder --win portable",
+    "package:installer": "npm run build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-image": "^0.9.0",
+    "@xterm/addon-search": "^0.16.0",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/addon-unicode11": "^0.8.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/addon-webgl": "^0.18.0",
+    "@xterm/xterm": "^5.5.0",
+    "electron-store": "^10.0.0",
+    "electron-updater": "^6.8.3",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.12.0",
+    "node-pty": "^1.0.0",
+    "pdfjs-dist": "^4.10.38",
+    "ssh2": "^1.16.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "@types/ssh2": "^1.15.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "autoprefixer": "^10.4.0",
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0",
+    "electron-vite": "^2.3.0",
+    "postcss": "^8.4.0",
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "tailwindcss": "^3.4.0",
+    "typescript": "^5.5.0"
+  },
+  "build": {
+    "appId": "com.ttmux.app",
+    "productName": "ttmux",
+    "copyright": "Copyright © 2026 ttmux contributors",
+    "asar": true,
+    "buildDependenciesFromSource": false,
+    "npmRebuild": false,
+    "files": [
+      "dist/**/*",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ttmux"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    },
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "your-username",
+      "repo": "ttmux"
+    }
+  }
+}
