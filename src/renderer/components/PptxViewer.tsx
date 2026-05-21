@@ -218,8 +218,4 @@ function decodeXmlEntities(s: string): string {
     .replace(/&amp;/g, '&')
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

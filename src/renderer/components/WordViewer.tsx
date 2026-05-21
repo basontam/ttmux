@@ -23,12 +23,10 @@ export default function WordViewer({ filePath }: Props) {
         if (!buf) throw new Error('Failed to read file')
 
         // mammoth 接受 ArrayBuffer
-        const arrayBuffer = (buf as Uint8Array).buffer.slice(
-          (buf as Uint8Array).byteOffset,
-          (buf as Uint8Array).byteOffset + (buf as Uint8Array).byteLength
-        )
+        const rawBuf = buf as unknown as ArrayBuffer
+        const arrayBuffer = rawBuf
 
-        const result = await mammoth.convertToHtml({ arrayBuffer })
+        const result = await mammoth.convertToHtml({ arrayBuffer: arrayBuffer as any })
         setHtml(result.value)
         setWarnings(result.messages.filter(m => m.type === 'warning').map(m => m.message).slice(0, 5))
       } catch (e: any) {
@@ -86,8 +84,4 @@ export default function WordViewer({ filePath }: Props) {
   )
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

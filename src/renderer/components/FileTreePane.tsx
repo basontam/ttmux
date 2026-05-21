@@ -1,18 +1,5 @@
 ﻿import React, { useState, useEffect } from 'react'
 
-declare global {
-  interface Window {
-    ttmux: {
-      fs?: {
-        readDir: (path: string) => Promise<FileEntry[]>
-        readFile: (path: string) => Promise<string>
-        gitDiff: (cwd: string) => Promise<string>
-        home: () => Promise<string>
-        pickDir: () => Promise<string | null>
-      }
-    }
-  }
-}
 
 export interface FileEntry {
   name: string

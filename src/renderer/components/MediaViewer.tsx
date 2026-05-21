@@ -87,8 +87,4 @@ export default function MediaViewer({ filePath, kind }: Props) {
   )
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

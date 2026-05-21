@@ -1,5 +1,17 @@
 ﻿import React, { useState, useRef, useCallback, useEffect } from 'react'
 import type { Workspace, Notification } from '../App'
+import UpdateBar from './UpdateBar'
+
+function formatRelativeTime(ts: number): string {
+  const diff = Date.now() - ts
+  const mins = Math.floor(diff / 60000)
+  if (mins < 1) return 'now'
+  if (mins < 60) return `${mins}m`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours}h`
+  const days = Math.floor(hours / 24)
+  return `${days}d`
+}
 
 interface Props {
   workspaces: Workspace[]
@@ -179,7 +191,19 @@ export default function Sidebar({ workspaces, activeId, onSelect, onAdd, onClose
                   <span className="text-green-500">⎇</span> {ws.gitBranch}
                 </div>
               )}
-              {ws.notification && !isRenaming && (
+              {ws.lastSession && !isRenaming && (
+                <div className="mt-0.5 text-xs text-text-placeholder pl-5 truncate flex items-center gap-1.5">
+                  <span className="text-accent-green">✓</span>
+                  <span className="truncate">{ws.lastSession.title}</span>
+                  <span className="flex-shrink-0 text-[10px] opacity-70">{formatRelativeTime(ws.lastSession.updatedAt)}</span>
+                  {ws.lastSession.messageCount > 0 && (
+                    <span className="flex-shrink-0 text-[9px] px-1 py-0 bg-accent/10 text-accent rounded">
+                      {ws.lastSession.messageCount}
+                    </span>
+                  )}
+                </div>
+              )}
+              {ws.notification && !isRenaming && !ws.lastSession && (
                 <div className="mt-0.5 text-xs text-text-muted pl-5 truncate">
                   {ws.notification}
                 </div>
@@ -191,6 +215,7 @@ export default function Sidebar({ workspaces, activeId, onSelect, onAdd, onClose
 
       {/* 底部操作 */}
       <div className="p-2 border-t border-border-subtle space-y-1">
+        <UpdateBar />
         <div className="flex items-center gap-1">
           <button
             onClick={onAdd}
@@ -229,8 +254,4 @@ export default function Sidebar({ workspaces, activeId, onSelect, onAdd, onClose
   )
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

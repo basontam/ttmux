@@ -167,8 +167,4 @@ export default function PdfViewer({ filePath }: Props) {
   )
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

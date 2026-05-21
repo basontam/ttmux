@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs'
 export interface SessionData {
   version: number
   workspaces: {
+    uuid: string
     name: string
     cwd: string
     splitLayout: any

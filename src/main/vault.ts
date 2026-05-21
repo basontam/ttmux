@@ -233,4 +233,23 @@ export function setupVaultIPC() {
       return `Error: ${e.message}`
     }
   })
+
+  // 按 cwd 查找最近的 claude-internal 会话（用于 workspace 自动关联）
+  ipcMain.handle('vault:findSessionByCwd', (_event, cwd: string) => {
+    if (!cwd) return null
+    const normalizedCwd = cwd.replace(/[\\/]+$/, '').toLowerCase()
+    const sessions = scanClaudeSessions()
+    // 按 cwd 匹配 + updatedAt 倒序取最新
+    const matching = sessions
+      .filter(s => s.cwd.replace(/[\\/]+$/, '').toLowerCase() === normalizedCwd)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+    if (matching.length === 0) return null
+    const best = matching[0]
+    return {
+      sessionId: best.sessionId,
+      title: best.title,
+      updatedAt: best.updatedAt,
+      messageCount: best.messageCount,
+    }
+  })
 }

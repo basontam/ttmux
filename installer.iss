@@ -1,11 +1,11 @@
 [Setup]
 AppName=ttmux
-AppVersion=0.1.0
+AppVersion=0.2.0
 AppPublisher=basontam
 DefaultDirName={autopf}\ttmux
 DefaultGroupName=ttmux
 OutputDir=.\release
-OutputBaseFilename=ttmux-0.1.0-x64-setup
+OutputBaseFilename=ttmux-0.2.0-x64-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible

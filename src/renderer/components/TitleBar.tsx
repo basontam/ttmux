@@ -1,12 +1,5 @@
 import React from 'react'
 
-declare global {
-  interface Window {
-    ttmux: {
-      window: { minimize: () => void; maximize: () => void; close: () => void }
-    }
-  }
-}
 
 interface Props {
   onSearch?: () => void
@@ -26,6 +19,7 @@ export default function TitleBar({ onSearch }: Props) {
       <div className="flex-1 max-w-md mx-4" style={{ WebkitAppRegion: 'no-drag' } as any}>
         <button
           onClick={onSearch}
+          tabIndex={-1}
           className="w-full flex items-center gap-2 px-3 py-1 rounded-lg bg-sidebar-bg text-text-placeholder text-xs cursor-pointer hover:bg-surface-hover transition-colors"
           title="Open Command Palette (Ctrl+Shift+P)"
         >
@@ -40,15 +34,15 @@ export default function TitleBar({ onSearch }: Props) {
 
       {/* 右侧：窗口控制按钮 */}
       <div className="flex items-center gap-1" style={{ WebkitAppRegion: 'no-drag' } as any}>
-        <button onClick={() => window.ttmux.window.minimize()}
+        <button onClick={() => window.ttmux.window.minimize()} tabIndex={-1}
                 className="w-6 h-6 flex items-center justify-center rounded-lg hover:bg-sidebar-hover text-text-muted hover:text-text-primary transition-colors">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="5" y1="12" x2="19" y2="12" /></svg>
         </button>
-        <button onClick={() => window.ttmux.window.maximize()}
+        <button onClick={() => window.ttmux.window.maximize()} tabIndex={-1}
                 className="w-6 h-6 flex items-center justify-center rounded-lg hover:bg-sidebar-hover text-text-muted hover:text-text-primary transition-colors">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
         </button>
-        <button onClick={() => window.ttmux.window.close()}
+        <button onClick={() => window.ttmux.window.close()} tabIndex={-1}
                 className="w-6 h-6 flex items-center justify-center rounded-lg hover:bg-red-500/10 text-text-muted hover:text-red-500 transition-colors">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="6" y1="6" x2="18" y2="18" /><line x1="6" y1="18" x2="18" y2="6" /></svg>
         </button>

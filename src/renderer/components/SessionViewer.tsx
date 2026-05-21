@@ -440,8 +440,4 @@ function parseTimestamp(ts: any): number | undefined {
   return undefined
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

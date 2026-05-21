@@ -18,6 +18,7 @@ export interface Config {
   enableNotifications: boolean
   notificationSound: boolean
   customCommands?: CustomCommand[]
+  updateServerUrl?: string
 }
 
 export interface CustomCommand {
@@ -38,6 +39,7 @@ const DEFAULT_CONFIG: Config = {
   enableNotifications: true,
   notificationSound: false,
   customCommands: [],
+  updateServerUrl: '',
 }
 
 function ensureConfigDir() {

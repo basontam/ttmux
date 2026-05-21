@@ -12,6 +12,7 @@ interface Config {
   theme: string
   enableNotifications: boolean
   notificationSound: boolean
+  updateServerUrl?: string
 }
 
 const DEFAULT_CONFIG: Config = {
@@ -188,6 +189,45 @@ export default function SettingsPanel({ onClose }: Props) {
               onChange={v => setConfig({ ...config, notificationSound: v })}
             />
           </Section>
+
+          <Section title="Auto Update">
+            <Field label="Update Server">
+              <input
+                type="text"
+                value={config.updateServerUrl || ''}
+                onChange={e => setConfig({ ...config, updateServerUrl: e.target.value })}
+                placeholder="https://updates.example.invalid/ttmux"
+                className="w-full bg-surface text-text-primary px-3 py-1.5 rounded-lg border border-border-subtle outline-none text-sm placeholder-text-placeholder"
+              />
+            </Field>
+            <div className="text-[10px] text-text-placeholder px-1 mt-1">
+              留空则不检测更新。配置内网更新服务器地址后，启动时自动检测新版本。
+            </div>
+            <button
+              onClick={async () => {
+                const btn = document.getElementById('update-check-btn')
+                if (btn) btn.textContent = '检测中...'
+                try {
+                  const result = await window.ttmux?.updater?.check()
+                  if (result?.status === 'up-to-date') {
+                    if (btn) { btn.textContent = `✓ 已是最新版本 (v${result.version})`; setTimeout(() => { if (btn) btn.textContent = '立即检测' }, 3000) }
+                  } else if (result?.status === 'no-url') {
+                    if (btn) { btn.textContent = '⚠ 未配置更新服务器'; setTimeout(() => { if (btn) btn.textContent = '立即检测' }, 3000) }
+                  } else if (result?.status === 'error') {
+                    if (btn) { btn.textContent = `✗ ${result.message || '检测失败'}`; setTimeout(() => { if (btn) btn.textContent = '立即检测' }, 3000) }
+                  } else if (result?.status === 'available') {
+                    if (btn) btn.textContent = '立即检测'
+                  }
+                } catch {
+                  if (btn) { btn.textContent = '✗ 检测失败'; setTimeout(() => { if (btn) btn.textContent = '立即检测' }, 3000) }
+                }
+              }}
+              id="update-check-btn"
+              className="mt-2 px-3 py-1 text-xs bg-surface-hover text-text-primary rounded hover:bg-border-subtle transition-colors"
+            >
+              立即检测
+            </button>
+          </Section>
         </div>
 
         <div className="flex items-center justify-end px-6 py-4 border-t border-border-subtle">
@@ -233,8 +273,4 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
   )
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

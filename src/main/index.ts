@@ -16,6 +16,7 @@ import { setupClaudeMonitorIPC } from './claudeMonitor'
 import { setupVaultIPC } from './vault'
 import { setupUrlDetectorIPC } from './urlDetector'
 import { buildAppMenu, loadRecent, addRecent, clearRecent } from './appMenu'
+import { setupAutoUpdater } from './updater'
 
 // PTY 实例池
 const ptyProcesses = new Map<number, pty.IPty>()
@@ -108,14 +109,15 @@ ipcMain.handle('recent:clear', () => {
 ipcMain.handle('pty:create', (_event, options: { cols: number; rows: number; cwd?: string }) => {
   const id = nextPtyId++
   const shellPath = getDefaultShell()
-  console.log(`[PTY] Creating PTY #${id}, shell: ${shellPath}, cols: ${options.cols}, rows: ${options.rows}`)
+  const effectiveCwd = options.cwd || process.env.USERPROFILE || process.cwd()
+  console.log(`[PTY] Creating PTY #${id}, shell: ${shellPath}, cols: ${options.cols}, rows: ${options.rows}, cwd: ${effectiveCwd}`)
 
   try {
     const proc = pty.spawn(shellPath, [], {
       name: 'xterm-256color',
       cols: options.cols || 120,
       rows: options.rows || 40,
-      cwd: options.cwd || process.env.USERPROFILE || process.cwd(),
+      cwd: effectiveCwd,
       env: { ...process.env } as Record<string, string>,
     })
 
@@ -161,6 +163,33 @@ ipcMain.handle('pty:kill', (_event, id: number) => {
   }
 })
 
+// 检测 PTY 中是否有指定名称的子进程在运行（幂等恢复保护）
+ipcMain.handle('pty:isProcessRunning', (_event, id: number, processName: string) => {
+  const proc = ptyProcesses.get(id)
+  if (!proc) return false
+  try {
+    // node-pty 暴露 pid，通过 tasklist/ps 检查子进程
+    const pid = proc.pid
+    if (process.platform === 'win32') {
+      const { execSync } = require('child_process')
+      const output = execSync(
+        `wmic process where "ParentProcessId=${pid}" get Name /format:list`,
+        { encoding: 'utf-8', timeout: 3000 }
+      )
+      return output.toLowerCase().includes(processName.toLowerCase())
+    } else {
+      const { execSync } = require('child_process')
+      const output = execSync(
+        `pgrep -P ${pid} -la`,
+        { encoding: 'utf-8', timeout: 3000 }
+      )
+      return output.toLowerCase().includes(processName.toLowerCase())
+    }
+  } catch {
+    return false
+  }
+})
+
 // ─── 文件系统 + 智能粘贴 ───
 
 setupFileSystemIPC()
@@ -172,6 +201,8 @@ setupClaudeTeamsIPC()
 setupClaudeMonitorIPC()
 setupVaultIPC()
 setupUrlDetectorIPC()
+
+// ─── 自动更新检测（在 app.whenReady 后初始化）───
 
 // 渲染进程响应 socket 请求
 ipcMain.on('socket:response', (_event, id: number, result: any) => {
@@ -214,6 +245,12 @@ app.whenReady().then(() => {
 
   // 构建应用菜单 (File / Edit / View / Window / Help)
   buildAppMenu()
+
+  // ─── 自动更新检测 ───
+  setupAutoUpdater(
+    () => win,
+    () => loadConfig().updateServerUrl || ''
+  )
 
   // 全局拦截 webview 内的 window.open / target=_blank — 阻止 Electron 弹出独立窗口，
   // 改由渲染端 BrowserPane 监听 webview 的 'new-window' 事件，在当前面板内开新标签

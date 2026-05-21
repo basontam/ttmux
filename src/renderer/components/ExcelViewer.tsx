@@ -143,8 +143,4 @@ function formatCell(v: any): string {
   return String(v)
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

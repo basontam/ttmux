@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, createContext, useContext } from 'react'
+import React, { useState, useCallback, useEffect, createContext, useContext, useRef } from 'react'
 import { themes, ThemeName } from './utils/themeConfig'
 import TitleBar from './components/TitleBar'
 import Sidebar from './components/Sidebar'
@@ -8,10 +8,13 @@ import RightPanel, { RightPaneType } from './components/RightPanel'
 import CommandPalette from './components/CommandPalette'
 import SettingsPanel from './components/SettingsPanel'
 import ClaudeUsageBar from './components/ClaudeUsageBar'
+import NewWorkspaceDialog from './components/NewWorkspaceDialog'
+import WorkspaceSwitcher from './components/WorkspaceSwitcher'
 import { useHotkeys } from './hooks/useHotkeys'
 
 export interface Workspace {
   id: number
+  uuid: string
   name: string
   splits: SplitNode
   activePaneId: number
@@ -19,6 +22,12 @@ export interface Workspace {
   unread: boolean
   gitBranch?: string
   cwd?: string
+  lastSession?: {
+    sessionId: string
+    title: string
+    updatedAt: number
+    messageCount: number
+  }
 }
 
 export type SplitNode =
@@ -69,9 +78,12 @@ export default function App() {
   const [rightPaneType, setRightPaneType] = useState<RightPaneType>(null)
   const [selectedFile, setSelectedFile] = useState<string>('')
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [sessionLoaded, setSessionLoaded] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [currentTheme, setCurrentTheme] = useState<ThemeName>('light')
   const [defaultAgent, setDefaultAgent] = useState<string>('claude-internal')
+  const [showNewWsDialog, setShowNewWsDialog] = useState(false)
+  const [showWsSwitcher, setShowWsSwitcher] = useState(false)
 
   // 加载主题配置 + defaultAgent
   useEffect(() => {
@@ -102,17 +114,151 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', t)
   }, [])
 
+  // ─── 会话持久化：启动时恢复工作区 ───
+  useEffect(() => {
+    if (!window.ttmux?.session?.load) {
+      setSessionLoaded(true)
+      return
+    }
+    window.ttmux.session.load().then(async (data: any) => {
+      if (!data || !data.workspaces || data.workspaces.length === 0) {
+        setSessionLoaded(true)
+        return
+      }
+      // 重建工作区
+      const restoredWs: Workspace[] = []
+      const restoredPanes = new Map<number, PaneInfo>()
+      for (const saved of data.workspaces) {
+        const ws = createWorkspace(saved.name || 'Terminal', saved.uuid || undefined)
+        ws.cwd = saved.cwd || ''
+        if (saved.splitLayout) ws.splits = saved.splitLayout
+        restoredWs.push(ws)
+        // 为每个 leaf pane 创建 PaneInfo
+        const leafIds = collectLeafPaneIds(ws.splits)
+        for (const pid of leafIds) {
+          if (!restoredPanes.has(pid)) {
+            restoredPanes.set(pid, { id: pid, ptyId: null, title: 'PowerShell', cwd: saved.cwd || '', type: 'terminal' })
+          }
+        }
+      }
+      if (restoredWs.length > 0) {
+        setWorkspaces(restoredWs)
+        setActiveWorkspaceId(restoredWs[data.activeWorkspaceIndex || 0]?.id || restoredWs[0].id)
+        setPanes(prev => {
+          const merged = new Map(prev)
+          restoredPanes.forEach((v, k) => merged.set(k, v))
+          return merged
+        })
+        // 批量获取每个 workspace 的 lastSession 摘要
+        if (window.ttmux?.vault?.findSessionByCwd) {
+          const updates: Array<{ wsId: number; session: any }> = []
+          for (const ws of restoredWs) {
+            if (!ws.cwd) continue
+            try {
+              const session = await window.ttmux.vault.findSessionByCwd(ws.cwd)
+              if (session) updates.push({ wsId: ws.id, session })
+            } catch {}
+          }
+          if (updates.length > 0) {
+            setWorkspaces(prev => prev.map(ws => {
+              const match = updates.find(u => u.wsId === ws.id)
+              return match ? { ...ws, lastSession: match.session } : ws
+            }))
+          }
+        }
+      }
+      setSessionLoaded(true)
+    }).catch(() => { setSessionLoaded(true) })
+  }, [])
+
+  // ─── 串行恢复队列：启动时逐个恢复 workspace 的 claude 会话（幂等） ───
+  const resumeTriggeredRef = useRef(false)
+  useEffect(() => {
+    if (resumeTriggeredRef.current) return
+    // 等待 workspaces 恢复完毕且有 lastSession 数据
+    const wsWithSessions = workspaces.filter(ws => ws.lastSession?.sessionId && ws.cwd)
+    if (wsWithSessions.length === 0) return
+    resumeTriggeredRef.current = true
+
+    const runResumeQueue = async () => {
+      // 先恢复活跃 workspace，再恢复其余
+      const activeWs = wsWithSessions.find(ws => ws.id === activeWorkspaceId)
+      const others = wsWithSessions.filter(ws => ws.id !== activeWorkspaceId)
+      const ordered = activeWs ? [activeWs, ...others] : wsWithSessions
+
+      for (const ws of ordered) {
+        // 找到该 workspace 的 active pane
+        const leafIds = collectLeafPaneIds(ws.splits)
+        const targetPaneId = leafIds[0]
+        if (!targetPaneId) continue
+
+        // 等待 PTY 就绪（最多等 5s）
+        let ptyId: number | null = null
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const pane = panes.get(targetPaneId)
+          if (pane?.ptyId != null) { ptyId = pane.ptyId; break }
+          await new Promise(r => setTimeout(r, 500))
+        }
+        if (ptyId == null) continue
+
+        // 幂等检测：检查是否已有 claude 进程在运行
+        try {
+          const isRunning = await window.ttmux.pty.isProcessRunning(ptyId, 'claude')
+          if (isRunning) continue
+        } catch {}
+
+        // 执行恢复：cd + resume
+        const isWindows = navigator.platform.toLowerCase().includes('win')
+        const cdCmd = isWindows ? `cd /d "${ws.cwd}"\r` : `cd "${ws.cwd}"\r`
+        window.ttmux.pty.write(ptyId, cdCmd)
+        await new Promise(r => setTimeout(r, 300))
+        window.ttmux.pty.write(ptyId, `claude-internal --resume ${ws.lastSession!.sessionId}\r`)
+        await new Promise(r => setTimeout(r, 500))
+      }
+    }
+
+    // 延迟 2s 启动恢复队列，等 PTY 有时间初始化
+    const timer = setTimeout(runResumeQueue, 2000)
+    return () => clearTimeout(timer)
+  }, [workspaces, activeWorkspaceId, panes])
+
+  // ─── 会话持久化：关闭前保存工作区 ───
+  useEffect(() => {
+    const saveCurrentSession = () => {
+      if (!window.ttmux?.session?.save) return
+      const data = {
+        version: 1,
+        workspaces: workspaces.map(ws => ({
+          uuid: ws.uuid,
+          name: ws.name,
+          cwd: ws.cwd || '',
+          splitLayout: ws.splits,
+        })),
+        activeWorkspaceIndex: workspaces.findIndex(ws => ws.id === activeWorkspaceId),
+      }
+      window.ttmux.session.save(data)
+    }
+    window.addEventListener('beforeunload', saveCurrentSession)
+    return () => window.removeEventListener('beforeunload', saveCurrentSession)
+  }, [workspaces, activeWorkspaceId])
+
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
   if (!activeWorkspace) return <div className="h-full bg-term-bg" />
 
   // ─── 工作区 ───
   const addWorkspace = useCallback(() => {
-    const ws = createWorkspace(`Workspace ${nextWorkspaceId}`)
+    setShowNewWsDialog(true)
+  }, [])
+
+  const confirmNewWorkspace = useCallback((customName?: string) => {
+    setShowNewWsDialog(false)
+    const name = customName?.trim() || `Workspace ${workspaces.length + 1}`
+    const ws = createWorkspace(name)
     const pane: PaneInfo = { id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal' }
     setPanes(prev => new Map(prev).set(pane.id, pane))
     setWorkspaces(prev => [...prev, ws])
     setActiveWorkspaceId(ws.id)
-  }, [])
+  }, [workspaces])
 
   const closeWorkspace = useCallback((id: number) => {
     setWorkspaces(prev => {
@@ -246,16 +392,21 @@ export default function App() {
     'ctrl+shift+v': () => toggleRightPane('vault'),
     'ctrl+shift+p': () => setPaletteOpen(true),
     'ctrl+,': () => setSettingsOpen(true),
+    'ctrl+w': () => setShowWsSwitcher(true),
     'ctrl+1': () => workspaces[0] && setActiveWorkspaceId(workspaces[0].id),
     'ctrl+2': () => workspaces[1] && setActiveWorkspaceId(workspaces[1].id),
     'ctrl+3': () => workspaces[2] && setActiveWorkspaceId(workspaces[2].id),
     'ctrl+4': () => workspaces[3] && setActiveWorkspaceId(workspaces[3].id),
   })
 
-  // ─── 文件选择 → 自动切到 preview ───
+  // ─── 文件选择 → 自动切到 preview（延迟 300ms，避免双击时抢先切换面板导致 onDoubleClick 失效）───
+  const fileSelectTimerRef = useRef<any>(null)
   const handleFileSelect = useCallback((path: string) => {
     setSelectedFile(path)
-    setRightPaneType('preview')
+    if (fileSelectTimerRef.current) clearTimeout(fileSelectTimerRef.current)
+    fileSelectTimerRef.current = setTimeout(() => {
+      setRightPaneType('preview')
+    }, 300)
   }, [])
 
   // ─── 双击 Vault 会话 → cd + 恢复 Claude 会话 ───
@@ -398,6 +549,11 @@ export default function App() {
           onChangeType={setRightPaneType}
           onClearSelectedFile={() => setSelectedFile('')}
           onFileInsert={(path) => {
+            // 双击插入 → 取消单击触发的预览切换
+            if (fileSelectTimerRef.current) {
+              clearTimeout(fileSelectTimerRef.current)
+              fileSelectTimerRef.current = null
+            }
             const pane = panes.get(activeWorkspace.activePaneId)
             if (pane?.ptyId !== null && pane?.ptyId !== undefined) {
               const text = path.includes(' ') ? `"${path}"` : path
@@ -408,6 +564,7 @@ export default function App() {
         />
 
         <div className="flex-1 h-full overflow-hidden">
+          {sessionLoaded ? (
           <SplitContainer
             node={activeWorkspace.splits}
             panes={panes}
@@ -431,6 +588,9 @@ export default function App() {
             onConvertToTerminal={convertToTerminal}
             isSinglePane={countLeaves(activeWorkspace.splits) <= 1}
           />
+          ) : (
+            <div className="flex-1 h-full flex items-center justify-center text-text-muted text-sm">Loading...</div>
+          )}
         </div>
 
         {notifPanelOpen && (
@@ -476,15 +636,39 @@ export default function App() {
 
       {/* 设置面板 */}
       {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
+
+      {/* 新建 Workspace 命名弹窗 */}
+      {showNewWsDialog && (
+        <NewWorkspaceDialog
+          defaultName={`Workspace ${workspaces.length + 1}`}
+          onConfirm={confirmNewWorkspace}
+          onCancel={() => setShowNewWsDialog(false)}
+        />
+      )}
+
+      {/* Workspace 快捷切换面板 */}
+      {showWsSwitcher && (
+        <WorkspaceSwitcher
+          workspaces={workspaces}
+          activeId={activeWorkspaceId}
+          onSelect={(id) => { setActiveWorkspaceId(id); setShowWsSwitcher(false) }}
+          onClose={() => setShowWsSwitcher(false)}
+        />
+      )}
     </div>
     </ThemeContext.Provider>
   )
 }
 
-function createWorkspace(name: string): Workspace {
+function createWorkspace(name: string, uuid?: string): Workspace {
   const id = nextWorkspaceId++
   const paneId = nextPaneId++
-  return { id, name, splits: { type: 'leaf', paneId }, activePaneId: paneId, unread: false }
+  return { id, uuid: uuid || crypto.randomUUID(), name, splits: { type: 'leaf', paneId }, activePaneId: paneId, unread: false }
+}
+
+function collectLeafPaneIds(node: SplitNode): number[] {
+  if (node.type === 'leaf') return [node.paneId]
+  return [...collectLeafPaneIds(node.first), ...collectLeafPaneIds(node.second)]
 }
 
 function splitNodeAt(node: SplitNode, targetPaneId: number, direction: 'horizontal' | 'vertical', newPaneId: number): SplitNode {

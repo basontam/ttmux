@@ -282,8 +282,4 @@ function relativeTime(ms: number): string {
   return `${Math.floor(day / 365)}y ago`
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

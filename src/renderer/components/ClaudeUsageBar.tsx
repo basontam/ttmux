@@ -35,8 +35,11 @@ export default function ClaudeUsageBar({ paneId, cwd }: Props) {
       return
     }
     let cancelled = false
-    window.ttmux?.claude?.bind(paneId, cwd).then((s: ClaudeState) => {
-      if (!cancelled) setState(s)
+    window.ttmux?.claude?.bind(paneId, cwd).then(() => {
+      if (cancelled) return
+      return window.ttmux?.claude?.state(paneId)
+    }).then((s: any) => {
+      if (!cancelled && s) setState(s as ClaudeState)
     })
     return () => { cancelled = true }
   }, [paneId, cwd])
@@ -127,8 +130,4 @@ function shortenModel(m: string): string {
   return m.replace(/^claude-/, '').replace(/\[1m\]/, '·1M')
 }
 
-declare global {
-  interface Window {
-    ttmux: any
-  }
-}
+

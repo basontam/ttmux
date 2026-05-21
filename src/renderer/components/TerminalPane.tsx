@@ -16,33 +16,6 @@ import TabCompletion from './TabCompletion'
 import { completionEngine } from '../utils/completionEngine'
 import { detectAgent } from '../utils/agentDetect'
 
-declare global {
-  interface Window {
-    ttmux: {
-      pty: {
-        create: (opts: { cols: number; rows: number; cwd?: string }) => Promise<{ id: number; pid: number }>
-        write: (id: number, data: string) => Promise<void>
-        resize: (id: number, cols: number, rows: number) => Promise<void>
-        kill: (id: number) => Promise<void>
-        onData: (cb: (id: number, data: string) => void) => void
-        onExit: (cb: (id: number, exitCode: number) => void) => void
-      }
-      window: { minimize: () => void; maximize: () => void; close: () => void }
-      paste: {
-        image: () => Promise<string | null>
-        filePaths: (paths: string[]) => Promise<string | null>
-      }
-      fs: {
-        readDir: (path: string) => Promise<any[]>
-        readFile: (path: string) => Promise<string>
-        gitDiff: (cwd: string) => Promise<string>
-      }
-      notify: {
-        toast: (title: string, body: string) => Promise<void>
-      }
-    }
-  }
-}
 
 // ─── 从 xterm 当前行读取"光标前的当前输入"（prompt 之后的部分）───
 function readCurrentInput(term: Terminal): string {
@@ -153,11 +126,32 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     term.loadAddon(serializeAddon)
     term.unicode.activeVersion = '11'
 
-    term.open(termRef.current)
+    // 等待容器有实际尺寸再 open（避免非活跃 workspace 容器为 0 导致 dimensions undefined）
+    const openWhenReady = () => {
+      const el = termRef.current
+      if (!el) return
+      if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+        term.open(el)
+        try { term.loadAddon(new WebglAddon()) } catch {}
+        postOpen()
+      } else {
+        // 容器不可见，用 ResizeObserver 等待其变为可见
+        const ro = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+              ro.disconnect()
+              term.open(el)
+              try { term.loadAddon(new WebglAddon()) } catch {}
+              postOpen()
+              break
+            }
+          }
+        })
+        ro.observe(el)
+      }
+    }
 
-    try { term.loadAddon(new WebglAddon()) } catch {}
-
-    // 智能粘贴 + 全局快捷键拦截
+    function postOpen() {
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== 'keydown') return true
 
@@ -285,6 +279,9 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       fitAddon.fit()
       initPty(term)
     }, 100)
+    } // end postOpen
+
+    openWhenReady()
 
     // OSC 通知检测 (OSC 9/99/777)
     term.parser.registerOscHandler(9, (data) => {
@@ -307,14 +304,14 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
     function initPty(t: Terminal) {
       const { cols, rows } = t
-      console.log(`[TerminalPane] initPty cols=${cols} rows=${rows}`)
+      console.log(`[TerminalPane] initPty cols=${cols} rows=${rows} cwd=${pane.cwd || '(default)'}`)
 
       if (!window.ttmux?.pty) {
         t.write('\r\n\x1b[31m[ERROR] window.ttmux.pty is not available.\x1b[0m\r\n')
         return
       }
 
-      window.ttmux.pty.create({ cols, rows }).then(({ id }) => {
+      window.ttmux.pty.create({ cols, rows, cwd: pane.cwd || undefined }).then(({ id }) => {
         ptyIdRef.current = id
         pane.ptyId = id
         ;(t as any).__ptyId = id
@@ -529,7 +526,7 @@ async function handleSmartPaste(term: Terminal) {
   try {
     // 1. 先检查剪贴板是否有图片（截图）
     if (window.ttmux?.paste) {
-      const result = await window.ttmux.paste.image()
+      const result: any = await window.ttmux.paste.image()
       if (result && typeof result === 'object' && result.placeholder) {
         // 截图：插入 [img#N] 占位符，记录映射
         placeholderMap.set(result.placeholder, result.path)

@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('ttmux', {
       ipcRenderer.invoke('pty:resize', id, cols, rows),
     kill: (id: number) =>
       ipcRenderer.invoke('pty:kill', id),
+    isProcessRunning: (id: number, processName: string) =>
+      ipcRenderer.invoke('pty:isProcessRunning', id, processName),
     onData: (callback: (id: number, data: string) => void) => {
       ipcRenderer.on('pty:data', (_event, id, data) => callback(id, data))
     },
@@ -88,6 +90,7 @@ contextBridge.exposeInMainWorld('ttmux', {
   vault: {
     scan: () => ipcRenderer.invoke('vault:scan'),
     readSession: (filePath: string) => ipcRenderer.invoke('vault:readSession', filePath),
+    findSessionByCwd: (cwd: string) => ipcRenderer.invoke('vault:findSessionByCwd', cwd),
   },
   url: {
     detect: (paneId: number, text: string) => ipcRenderer.invoke('url:detect', paneId, text),
@@ -111,6 +114,23 @@ contextBridge.exposeInMainWorld('ttmux', {
       const wrap = (_e: any, ...args: any[]) => cb(...args)
       ipcRenderer.on(channel, wrap)
       return () => ipcRenderer.removeListener(channel, wrap)
+    },
+  },
+  updater: {
+    check: () => ipcRenderer.invoke('updater:check'),
+    download: () => ipcRenderer.invoke('updater:download'),
+    install: () => ipcRenderer.invoke('updater:install'),
+    onAvailable: (cb: (info: { version: string; releaseNotes: string; releaseDate: string }) => void) => {
+      ipcRenderer.on('updater:available', (_event, info) => cb(info))
+    },
+    onProgress: (cb: (data: { percent: number }) => void) => {
+      ipcRenderer.on('updater:progress', (_event, data) => cb(data))
+    },
+    onDownloaded: (cb: (data: { path: string; version: string }) => void) => {
+      ipcRenderer.on('updater:downloaded', (_event, data) => cb(data))
+    },
+    onError: (cb: (data: { message: string }) => void) => {
+      ipcRenderer.on('updater:error', (_event, data) => cb(data))
     },
   },
 })
