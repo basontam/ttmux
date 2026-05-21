@@ -409,31 +409,57 @@ export default function App() {
     }, 300)
   }, [])
 
-  // ─── 双击 Vault 会话 → cd + 恢复 Claude 会话 ───
+  // ─── 双击 Vault 会话 → 新开/复用 workspace + cd + 恢复会话 ───
+  const pendingResumeRef = useRef<{ paneId: number; folder: string; cmd: string } | null>(null)
+
+  // 监控 panes 变化，检查是否有待执行的 resume
+  useEffect(() => {
+    if (!pendingResumeRef.current) return
+    const { paneId, folder, cmd } = pendingResumeRef.current
+    const pane = panes.get(paneId)
+    if (pane?.ptyId != null) {
+      pendingResumeRef.current = null
+      const isWindows = navigator.platform.toLowerCase().includes('win')
+      const cdCmd = isWindows ? `cd /d "${folder}"\r` : `cd "${folder}"\r`
+      window.ttmux.pty.write(pane.ptyId, cdCmd)
+      setTimeout(() => {
+        try { window.ttmux.pty.write(pane.ptyId!, `${cmd}\r`) } catch {}
+      }, 300)
+    }
+  }, [panes])
+
   const handleResumeSession = useCallback((session: any) => {
     if (!session?.cwd || !session?.sessionId) return
     const folder: string = session.cwd
     const sessionId: string = session.sessionId
-    // 使用设置中的 defaultAgent（强制用用户选择的 agent 恢复）
-    const cmdName: string = defaultAgent
-    const wsId = activeWorkspaceId
-    setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
-    setRightPaneType('files')
-    const ws = workspaces.find(w => w.id === wsId)
-    if (ws) {
-      const pane = panes.get(ws.activePaneId)
+    // 优先用会话自身的 agentVariant，回退到 defaultAgent
+    const cmdName: string = session.agentVariant || defaultAgent
+    const resumeCmd = `${cmdName} --resume ${sessionId}`
+
+    const currentCwd = activeWorkspace?.cwd || ''
+    const isSameFolder = currentCwd && folder.replace(/[\\/]+$/, '').toLowerCase() === currentCwd.replace(/[\\/]+$/, '').toLowerCase()
+
+    if (isSameFolder) {
+      // 同目录：直接在当前 workspace 执行 resume
+      const pane = panes.get(activeWorkspace.activePaneId)
       if (pane?.ptyId != null) {
-        const isWindows = navigator.platform.toLowerCase().includes('win')
-        const cdCmd = isWindows ? `cd /d "${folder}"\r` : `cd "${folder}"\r`
-        window.ttmux.pty.write(pane.ptyId, cdCmd)
-        // 等 cd 处理完毕后跑 resume
-        setTimeout(() => {
-          try { window.ttmux.pty.write(pane.ptyId!, `${cmdName} --resume ${sessionId}\r`) } catch {}
-        }, 300)
+        window.ttmux.pty.write(pane.ptyId, `${resumeCmd}\r`)
       }
+    } else {
+      // 不同目录：新开 workspace，等 PTY 就绪后自动 cd + resume
+      const wsName = folder.split(/[\\/]/).pop() || `Workspace ${workspaces.length + 1}`
+      const ws = createWorkspace(wsName)
+      const pane: PaneInfo = { id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: folder, type: 'terminal' }
+      setPanes(prev => new Map(prev).set(pane.id, pane))
+      setWorkspaces(prev => [...prev, { ...ws, cwd: folder }])
+      setActiveWorkspaceId(ws.id)
+      setRightPaneType('files')
+
+      // 标记待执行的 resume，等 panes 更新后 useEffect 会触发
+      pendingResumeRef.current = { paneId: ws.activePaneId, folder, cmd: resumeCmd }
     }
     try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
-  }, [activeWorkspaceId, workspaces, panes, defaultAgent])
+  }, [activeWorkspaceId, workspaces, panes, defaultAgent, activeWorkspace])
 
   // ─── 监听应用菜单事件（来自主进程 File/Edit/View 菜单）───
   useEffect(() => {

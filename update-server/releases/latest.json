@@ -1,7 +1,7 @@
 {
-  "version": "0.2.0",
-  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.0-x64-setup.exe",
-  "sha256": "8cbce2e04f4a6d75fbf9605811d0a48c36fdecbb5e9fd4d860001f9df553b410",
-  "releaseNotes": "新增自动更新检测、静默下载安装功能；Sidebar 底部显示更新通知",
+  "version": "0.2.1",
+  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.1-x64-setup.exe",
+  "sha256": "247d421b88550de5120cbf53f4fe3760cf731bac9f0815f923b9a23feeab7bf4",
+  "releaseNotes": "修复 Vault 双击恢复会话：不同目录自动新开 workspace；修复更新检测超时和无反馈问题",
   "releaseDate": "2026-05-21"
 }
