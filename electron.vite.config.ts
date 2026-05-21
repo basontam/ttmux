@@ -6,14 +6,30 @@ export default defineConfig({
   main: {
     build: {
       outDir: 'dist/main',
+      lib: {
+        entry: 'src/main/index.ts',
+        formats: ['cjs']
+      },
       rollupOptions: {
-        external: ['node-pty', 'electron-store', 'ssh2', 'child_process', 'fs', 'path', 'os', 'net']
+        external: ['node-pty', 'electron-store', 'ssh2', 'child_process', 'fs', 'path', 'os', 'net'],
+        output: {
+          entryFileNames: '[name].cjs'
+        }
       }
     }
   },
   preload: {
     build: {
-      outDir: 'dist/preload'
+      outDir: 'dist/preload',
+      lib: {
+        entry: 'src/preload/index.ts',
+        formats: ['cjs']
+      },
+      rollupOptions: {
+        output: {
+          entryFileNames: '[name].cjs'
+        }
+      }
     }
   },
   renderer: {

@@ -113,7 +113,13 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
     const fitAddon = new FitAddon()
     const unicode11 = new Unicode11Addon()
-    const webLinks = new WebLinksAddon()
+    const webLinks = new WebLinksAddon((_event, url) => {
+      // 用户点击终端中的链接 → 通知 App 打开浏览器 pane
+      if (onUrlDetected) {
+        const reason = /localhost|127\.0\.0\.1/i.test(url) ? 'localhost' : 'other'
+        onUrlDetected(url, reason)
+      }
+    })
     const imageAddon = new ImageAddon()
     const searchAddon = new SearchAddon()
     const serializeAddon = new SerializeAddon()
@@ -135,19 +141,31 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         try { term.loadAddon(new WebglAddon()) } catch {}
         postOpen()
       } else {
-        // 容器不可见，用 ResizeObserver 等待其变为可见
-        const ro = new ResizeObserver((entries) => {
-          for (const entry of entries) {
-            if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
-              ro.disconnect()
-              term.open(el)
-              try { term.loadAddon(new WebglAddon()) } catch {}
-              postOpen()
-              break
-            }
+        // 容器暂不可见（visibility:hidden 但有尺寸 或 offsetWidth=0）
+        // 尝试用 requestAnimationFrame 延迟一帧检测（absolute + visibility:hidden 的容器有尺寸）
+        requestAnimationFrame(() => {
+          const el2 = termRef.current
+          if (!el2) return
+          if (el2.offsetWidth > 0 && el2.offsetHeight > 0) {
+            term.open(el2)
+            try { term.loadAddon(new WebglAddon()) } catch {}
+            postOpen()
+          } else {
+            // 真正 0 尺寸 → ResizeObserver 等待
+            const ro = new ResizeObserver((entries) => {
+              for (const entry of entries) {
+                if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+                  ro.disconnect()
+                  term.open(el2)
+                  try { term.loadAddon(new WebglAddon()) } catch {}
+                  postOpen()
+                  break
+                }
+              }
+            })
+            ro.observe(el2)
           }
         })
-        ro.observe(el)
       }
     }
 
@@ -279,6 +297,16 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       fitAddon.fit()
       initPty(term)
     }, 100)
+
+    // 监听外部 reset-pty 事件（App.tsx Vault 恢复等场景触发）
+    const handleResetPty = (e: Event) => {
+      const detail = (e as CustomEvent).detail
+      if (detail?.paneId !== pane.id) return
+      resetPty(term, detail.cwd, detail.initCmd)
+    }
+    window.addEventListener('ttmux:reset-pty', handleResetPty)
+    // cleanup 中需要移除
+    ;(termRef.current as any).__resetPtyHandler = handleResetPty
     } // end postOpen
 
     openWhenReady()
@@ -302,36 +330,31 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       return true
     })
 
-    function initPty(t: Terminal) {
+    function initPty(t: Terminal, cwd?: string, initCmd?: string) {
       const { cols, rows } = t
-      console.log(`[TerminalPane] initPty cols=${cols} rows=${rows} cwd=${pane.cwd || '(default)'}`)
+      const effectiveCwd = cwd || pane.cwd || undefined
+      console.log(`[TerminalPane] initPty cols=${cols} rows=${rows} cwd=${effectiveCwd || '(default)'}`)
 
       if (!window.ttmux?.pty) {
         t.write('\r\n\x1b[31m[ERROR] window.ttmux.pty is not available.\x1b[0m\r\n')
         return
       }
 
-      window.ttmux.pty.create({ cols, rows, cwd: pane.cwd || undefined }).then(({ id }) => {
+      window.ttmux.pty.create({ cols, rows, cwd: effectiveCwd }).then(({ id }) => {
         ptyIdRef.current = id
         pane.ptyId = id
         ;(t as any).__ptyId = id
 
+        // 广播 PTY 就绪事件（供 App.tsx 等外部逻辑监听）
+        window.dispatchEvent(new CustomEvent('ttmux:pty-ready', { detail: { paneId: pane.id, ptyId: id } }))
+
+        // onData 通过 ptyId 过滤，kill 旧 PTY 后旧 id 不会再有数据
         window.ttmux.pty.onData((ptyId, data) => {
           if (ptyId === id) {
             t.write(data)
-            // Block 解析（暂时禁用：与 xterm 渲染层冲突，待重新设计）
-            // blockParserRef.current.processData(data)
             const agent = detectAgent(data)
             if (agent) {
               onNotification?.(`${agent} is waiting`, 'Agent needs your input', agent)
-            }
-            // URL 检测（异步）
-            if (window.ttmux?.url?.detect && onUrlDetected) {
-              window.ttmux.url.detect(id, data).then((urls: any[]) => {
-                for (const u of urls || []) {
-                  onUrlDetected(u.url, u.reason)
-                }
-              }).catch(() => {})
             }
           }
         })
@@ -343,13 +366,45 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         t.onResize(({ cols, rows }) => {
           window.ttmux.pty.resize(id, cols, rows)
         })
+
+        // PTY 就绪后注入启动命令
+        if (initCmd) {
+          setTimeout(() => {
+            window.ttmux.pty.write(id, `${initCmd}\r`)
+          }, 150)
+        }
       }).catch((err: any) => {
         t.write(`\r\n\x1b[31m[ERROR] PTY creation failed: ${err.message}\x1b[0m\r\n`)
       })
     }
 
+    // resetPty：销毁旧 PTY → 清屏 → 创建新 PTY（带可选 cwd 和启动命令）
+    function resetPty(t: Terminal, cwd?: string, initCmd?: string) {
+      console.log(`[TerminalPane] resetPty paneId=${pane.id} cwd=${cwd || '(same)'} initCmd=${initCmd || '(none)'}`)
+      // 1. 杀旧 PTY
+      const oldPtyId = ptyIdRef.current
+      if (oldPtyId !== null) {
+        try { window.ttmux.pty.kill(oldPtyId) } catch {}
+        ptyIdRef.current = null
+        pane.ptyId = null
+        ;(t as any).__ptyId = null
+      }
+      // 2. 重置 xterm 屏幕
+      t.reset()
+      // 3. 更新 pane cwd
+      if (cwd) pane.cwd = cwd
+      // 4. 创建新 PTY
+      initPty(t, cwd, initCmd)
+    }
+
     // resize observer
-    const ro = new ResizeObserver(() => { fitAddon.fit() })
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+          fitAddon.fit()
+        }
+      }
+    })
     ro.observe(termRef.current)
 
     // 文件拖拽到终端 → 插入路径
@@ -406,6 +461,8 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       termRef.current?.removeEventListener('dragover', dragOverHandler)
       termRef.current?.removeEventListener('drop', dropHandler)
       termRef.current?.removeEventListener('contextmenu', contextMenuHandler)
+      const resetHandler = (termRef.current as any)?.__resetPtyHandler
+      if (resetHandler) window.removeEventListener('ttmux:reset-pty', resetHandler)
       if (ptyIdRef.current !== null) window.ttmux.pty.kill(ptyIdRef.current)
       term.dispose()
     }

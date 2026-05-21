@@ -1,8 +1,9 @@
 {
   "name": "ttmux",
-  "version": "0.2.1",
+  "version": "0.2.2",
+  "type": "module",
   "description": "AI-native terminal multiplexer for Windows — cmux-inspired",
-  "main": "dist/main/index.js",
+  "main": "dist/main/index.cjs",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",

@@ -1,7 +1,7 @@
 {
-  "version": "0.2.1",
-  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.1-x64-setup.exe",
-  "sha256": "247d421b88550de5120cbf53f4fe3760cf731bac9f0815f923b9a23feeab7bf4",
-  "releaseNotes": "修复 Vault 双击恢复会话：不同目录自动新开 workspace；修复更新检测超时和无反馈问题",
+  "version": "0.2.2",
+  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.2-x64-setup.exe",
+  "sha256": "40f9fc8e7e39ad059c7fee9f2b5176336e994166f9d734de487a7d9b258c73d4",
+  "releaseNotes": "修复 workspace 切换不显示对应 Claude Code 会话；修复 pane ID 碰撞导致窗口爆炸；修复 splitNodeAt 重复裂变",
   "releaseDate": "2026-05-21"
 }

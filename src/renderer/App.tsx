@@ -131,7 +131,12 @@ export default function App() {
       for (const saved of data.workspaces) {
         const ws = createWorkspace(saved.name || 'Terminal', saved.uuid || undefined)
         ws.cwd = saved.cwd || ''
-        if (saved.splitLayout) ws.splits = saved.splitLayout
+        if (saved.splitLayout) {
+          ws.splits = sanitizeSplitTree(saved.splitLayout)
+          // Fix activePaneId to match the restored layout (createWorkspace gave a stale fresh ID)
+          const firstLeaf = findFirstLeaf(ws.splits)
+          if (firstLeaf !== null) ws.activePaneId = firstLeaf
+        }
         restoredWs.push(ws)
         // 为每个 leaf pane 创建 PaneInfo
         const leafIds = collectLeafPaneIds(ws.splits)
@@ -140,6 +145,11 @@ export default function App() {
             restoredPanes.set(pid, { id: pid, ptyId: null, title: 'PowerShell', cwd: saved.cwd || '', type: 'terminal' })
           }
         }
+      }
+      // Advance nextPaneId past all restored IDs to prevent future collision when splitting
+      if (restoredPanes.size > 0) {
+        const maxId = Math.max(...Array.from(restoredPanes.keys()))
+        if (maxId >= nextPaneId) nextPaneId = maxId + 1
       }
       if (restoredWs.length > 0) {
         setWorkspaces(restoredWs)
@@ -409,25 +419,7 @@ export default function App() {
     }, 300)
   }, [])
 
-  // ─── 双击 Vault 会话 → 新开/复用 workspace + cd + 恢复会话 ───
-  const pendingResumeRef = useRef<{ paneId: number; folder: string; cmd: string } | null>(null)
-
-  // 监控 panes 变化，检查是否有待执行的 resume
-  useEffect(() => {
-    if (!pendingResumeRef.current) return
-    const { paneId, folder, cmd } = pendingResumeRef.current
-    const pane = panes.get(paneId)
-    if (pane?.ptyId != null) {
-      pendingResumeRef.current = null
-      const isWindows = navigator.platform.toLowerCase().includes('win')
-      const cdCmd = isWindows ? `cd /d "${folder}"\r` : `cd "${folder}"\r`
-      window.ttmux.pty.write(pane.ptyId, cdCmd)
-      setTimeout(() => {
-        try { window.ttmux.pty.write(pane.ptyId!, `${cmd}\r`) } catch {}
-      }, 300)
-    }
-  }, [panes])
-
+  // ─── 双击 Vault 会话 → 新开/复用 workspace + 销毁重建 PTY + 恢复会话 ───
   const handleResumeSession = useCallback((session: any) => {
     if (!session?.cwd || !session?.sessionId) return
     const folder: string = session.cwd
@@ -438,15 +430,32 @@ export default function App() {
 
     const currentCwd = activeWorkspace?.cwd || ''
     const isSameFolder = currentCwd && folder.replace(/[\\/]+$/, '').toLowerCase() === currentCwd.replace(/[\\/]+$/, '').toLowerCase()
+    // 如果当前 workspace 没有 cwd（空白状态），直接复用当前 workspace
+    const reuseCurrentWs = !currentCwd || isSameFolder
 
-    if (isSameFolder) {
-      // 同目录：直接在当前 workspace 执行 resume
-      const pane = panes.get(activeWorkspace.activePaneId)
-      if (pane?.ptyId != null) {
-        window.ttmux.pty.write(pane.ptyId, `${resumeCmd}\r`)
-      }
+    if (reuseCurrentWs) {
+      // 复用当前 workspace：销毁重建 PTY，干净地执行恢复
+      const wsId = activeWorkspaceId
+      const currentPaneId = activeWorkspace.activePaneId
+      setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
+      setRightPaneType('files')
+
+      // 构建 initCmd：如果不同目录需要先 cd
+      const isWindows = navigator.platform.toLowerCase().includes('win')
+      const cdPrefix = (!isSameFolder && folder) ? (isWindows ? `cd /d "${folder}" && ` : `cd "${folder}" && `) : ''
+      const initCmd = `${cdPrefix}${resumeCmd}`
+
+      // 派发 reset-pty 事件 → TerminalPane 会 kill 旧 PTY → 清屏 → 创建新 PTY → 自动执行 initCmd
+      window.dispatchEvent(new CustomEvent('ttmux:reset-pty', {
+        detail: { paneId: currentPaneId, cwd: folder, initCmd }
+      }))
+
+      // 延迟 rescan 让 ClaudeUsageBar 刷新
+      setTimeout(() => {
+        try { window.ttmux?.claude?.bind(currentPaneId, folder) } catch {}
+      }, 2000)
     } else {
-      // 不同目录：新开 workspace，等 PTY 就绪后自动 cd + resume
+      // 不同目录且当前 workspace 已有内容：新开 workspace
       const wsName = folder.split(/[\\/]/).pop() || `Workspace ${workspaces.length + 1}`
       const ws = createWorkspace(wsName)
       const pane: PaneInfo = { id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: folder, type: 'terminal' }
@@ -455,8 +464,29 @@ export default function App() {
       setActiveWorkspaceId(ws.id)
       setRightPaneType('files')
 
-      // 标记待执行的 resume，等 panes 更新后 useEffect 会触发
-      pendingResumeRef.current = { paneId: ws.activePaneId, folder, cmd: resumeCmd }
+      // 监听新 pane 的 PTY 就绪事件，就绪后写入恢复命令
+      const targetPaneId = ws.activePaneId
+
+      const onPtyReady = (e: Event) => {
+        const detail = (e as CustomEvent).detail
+        if (detail?.paneId !== targetPaneId) return
+        window.removeEventListener('ttmux:pty-ready', onPtyReady)
+        // PTY 刚创建完毕且 cwd 已是目标目录，直接写入 resume 命令
+        if (detail.ptyId != null) {
+          setTimeout(() => {
+            try { window.ttmux.pty.write(detail.ptyId, `${resumeCmd}\r`) } catch {}
+            setTimeout(() => {
+              try { window.ttmux?.claude?.bind(targetPaneId, folder) } catch {}
+            }, 2000)
+          }, 200)
+        }
+      }
+      window.addEventListener('ttmux:pty-ready', onPtyReady)
+
+      // 超时清理（5s）
+      setTimeout(() => {
+        window.removeEventListener('ttmux:pty-ready', onPtyReady)
+      }, 5000)
     }
     try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
   }, [activeWorkspaceId, workspaces, panes, defaultAgent, activeWorkspace])
@@ -483,23 +513,16 @@ export default function App() {
       }
       try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
     }))
-    // Open Recent：cd 到目录 + 运行默认 agent -c 自动恢复对话
+    // Open Recent：销毁重建 PTY + cd 到目录 + 运行默认 agent -c 自动恢复对话
     offs.push(menu.on('menu:open-recent', (folder: string) => {
       const wsId = activeWorkspaceId
       setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
       setRightPaneType('files')
       const ws = workspaces.find(w => w.id === wsId)
       if (ws) {
-        const pane = panes.get(ws.activePaneId)
-        if (pane?.ptyId != null) {
-          const isWindows = navigator.platform.toLowerCase().includes('win')
-          const cdCmd = isWindows ? `cd /d "${folder}"\r` : `cd "${folder}"\r`
-          window.ttmux.pty.write(pane.ptyId, cdCmd)
-          // 用设置中的 defaultAgent 运行 -c（恢复当前目录最近会话）
-          setTimeout(() => {
-            try { window.ttmux.pty.write(pane.ptyId!, `${defaultAgent} -c\r`) } catch {}
-          }, 300)
-        }
+        window.dispatchEvent(new CustomEvent('ttmux:reset-pty', {
+          detail: { paneId: ws.activePaneId, cwd: folder, initCmd: `${defaultAgent} -c` }
+        }))
       }
       try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
     }))
@@ -589,34 +612,45 @@ export default function App() {
           onResumeSession={handleResumeSession}
         />
 
-        <div className="flex-1 h-full overflow-hidden">
-          {sessionLoaded ? (
-          <SplitContainer
-            node={activeWorkspace.splits}
-            panes={panes}
-            activePaneId={activeWorkspace.activePaneId}
-            onFocus={(paneId) => {
-              setWorkspaces(prev => prev.map(ws =>
-                ws.id === activeWorkspaceId ? { ...ws, activePaneId: paneId } : ws
-              ))
-            }}
-            onNotification={(paneId, title, body, agent) => {
-              addNotification(activeWorkspaceId, paneId, title, body, agent)
-            }}
-            onUrlDetected={(paneId, url, reason) => {
-              if (reason === 'localhost' || reason === 'oauth') {
-                openBrowserPane(paneId, url)
-              }
-            }}
-            onOpenBrowser={openBrowserManually}
-            onSplitPane={splitPaneFrom}
-            onClosePane={closePaneById}
-            onConvertToTerminal={convertToTerminal}
-            isSinglePane={countLeaves(activeWorkspace.splits) <= 1}
-          />
-          ) : (
+        <div className="flex-1 h-full overflow-hidden relative">
+          {!sessionLoaded ? (
             <div className="flex-1 h-full flex items-center justify-center text-text-muted text-sm">Loading...</div>
-          )}
+          ) : workspaces.map(ws => (
+            <div
+              key={ws.id}
+              className={`absolute inset-0 flex overflow-hidden ${ws.id === activeWorkspaceId ? 'z-10 visible' : 'z-0 invisible pointer-events-none'}`}
+            >
+              <SplitContainer
+                node={ws.splits}
+                panes={panes}
+                activePaneId={ws.activePaneId}
+                onFocus={(paneId) => {
+                  setWorkspaces(prev => prev.map(w =>
+                    w.id === ws.id ? { ...w, activePaneId: paneId } : w
+                  ))
+                }}
+                onNotification={(paneId, title, body, agent) => {
+                  addNotification(ws.id, paneId, title, body, agent)
+                }}
+                onUrlDetected={(paneId, url, reason) => {
+                  if (ws.id === activeWorkspaceId) openBrowserPane(paneId, url)
+                }}
+                onOpenBrowser={(paneId) => {
+                  if (ws.id === activeWorkspaceId) openBrowserManually(paneId)
+                }}
+                onSplitPane={(paneId, dir) => {
+                  if (ws.id === activeWorkspaceId) splitPaneFrom(paneId, dir)
+                }}
+                onClosePane={(paneId) => {
+                  if (ws.id === activeWorkspaceId) closePaneById(paneId)
+                }}
+                onConvertToTerminal={(paneId) => {
+                  if (ws.id === activeWorkspaceId) convertToTerminal(paneId)
+                }}
+                isSinglePane={countLeaves(ws.splits) <= 1}
+              />
+            </div>
+          ))}
         </div>
 
         {notifPanelOpen && (
@@ -698,21 +732,26 @@ function collectLeafPaneIds(node: SplitNode): number[] {
 }
 
 function splitNodeAt(node: SplitNode, targetPaneId: number, direction: 'horizontal' | 'vertical', newPaneId: number): SplitNode {
-  if (node.type === 'leaf') {
-    if (node.paneId === targetPaneId) {
-      return {
-        type: 'split', direction, ratio: 0.5,
-        first: { type: 'leaf', paneId: targetPaneId },
-        second: { type: 'leaf', paneId: newPaneId },
+  let found = false
+  function walk(n: SplitNode): SplitNode {
+    if (found) return n
+    if (n.type === 'leaf') {
+      if (n.paneId === targetPaneId) {
+        found = true
+        return {
+          type: 'split', direction, ratio: 0.5,
+          first: { type: 'leaf', paneId: targetPaneId },
+          second: { type: 'leaf', paneId: newPaneId },
+        }
       }
+      return n
     }
-    return node
+    const first = walk(n.first)
+    const second = walk(n.second)
+    if (first === n.first && second === n.second) return n
+    return { ...n, first, second }
   }
-  return {
-    ...node,
-    first: splitNodeAt(node.first, targetPaneId, direction, newPaneId),
-    second: splitNodeAt(node.second, targetPaneId, direction, newPaneId),
-  }
+  return walk(node)
 }
 
 // 从布局树中移除指定 leaf；如果是根 leaf 则返回 null（不允许）
@@ -737,4 +776,23 @@ function findFirstLeaf(node: SplitNode): number | null {
 function countLeaves(node: SplitNode): number {
   if (node.type === 'leaf') return 1
   return countLeaves(node.first) + countLeaves(node.second)
+}
+
+// Sanitize a restored split tree: remove duplicate pane IDs (keep first occurrence only)
+function sanitizeSplitTree(node: SplitNode): SplitNode {
+  const seen = new Set<number>()
+  function walk(n: SplitNode): SplitNode | null {
+    if (n.type === 'leaf') {
+      if (seen.has(n.paneId)) return null // duplicate → prune
+      seen.add(n.paneId)
+      return n
+    }
+    const first = walk(n.first)
+    const second = walk(n.second)
+    if (first === null && second === null) return null
+    if (first === null) return second
+    if (second === null) return first
+    return { ...n, first, second }
+  }
+  return walk(node) || { type: 'leaf', paneId: node.type === 'leaf' ? node.paneId : findFirstLeaf(node)! }
 }
