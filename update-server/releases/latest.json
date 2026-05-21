@@ -1,7 +1,7 @@
 {
-  "version": "0.2.2",
-  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.2-x64-setup.exe",
-  "sha256": "40f9fc8e7e39ad059c7fee9f2b5176336e994166f9d734de487a7d9b258c73d4",
-  "releaseNotes": "修复 workspace 切换不显示对应 Claude Code 会话；修复 pane ID 碰撞导致窗口爆炸；修复 splitNodeAt 重复裂变",
+  "version": "0.2.3",
+  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.3-x64-setup.exe",
+  "sha256": "a42d85f28adfbcc455da9b0aab958c7e10ecfeead68869e16d0d68fb86405cb5",
+  "releaseNotes": "等宽 CJK 字体修复；启动秒开（渐进初始化）；修复会话恢复竞态条件",
   "releaseDate": "2026-05-21"
 }

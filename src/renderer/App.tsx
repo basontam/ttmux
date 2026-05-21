@@ -84,6 +84,8 @@ export default function App() {
   const [defaultAgent, setDefaultAgent] = useState<string>('claude-internal')
   const [showNewWsDialog, setShowNewWsDialog] = useState(false)
   const [showWsSwitcher, setShowWsSwitcher] = useState(false)
+  // 渐进初始化：追踪哪些 workspace 已被激活（display:flex），其余 display:none
+  const [initializedWsIds, setInitializedWsIds] = useState<Set<number>>(new Set([initialWs.id]))
 
   // 加载主题配置 + defaultAgent
   useEffect(() => {
@@ -181,56 +183,74 @@ export default function App() {
     }).catch(() => { setSessionLoaded(true) })
   }, [])
 
-  // ─── 串行恢复队列：启动时逐个恢复 workspace 的 claude 会话（幂等） ───
-  const resumeTriggeredRef = useRef(false)
+  // ─── 惰性恢复：PTY 就绪 + lastSession 就绪时自动 resume ───
+  const resumedWsRef = useRef(new Set<number>())
+  const readyPtysRef = useRef(new Map<number, number>()) // paneId → ptyId
+  const workspacesRef = useRef(workspaces)
+  useEffect(() => { workspacesRef.current = workspaces }, [workspaces])
+
+  const tryResumeWs = useCallback(async (paneId: number) => {
+    const ptyId = readyPtysRef.current.get(paneId)
+    if (ptyId == null) return
+    const ws = workspacesRef.current.find(w => collectLeafPaneIds(w.splits).includes(paneId))
+    if (!ws?.lastSession?.sessionId || !ws.cwd) return
+    if (resumedWsRef.current.has(ws.id)) return
+    resumedWsRef.current.add(ws.id)
+
+    // 幂等检测
+    try {
+      const isRunning = await window.ttmux.pty.isProcessRunning(ptyId, 'claude')
+      if (isRunning) return
+    } catch {}
+
+    // cd + resume
+    const isWindows = navigator.platform.toLowerCase().includes('win')
+    const cdCmd = isWindows ? `cd /d "${ws.cwd}"\r` : `cd "${ws.cwd}"\r`
+    window.ttmux.pty.write(ptyId, cdCmd)
+    setTimeout(() => {
+      window.ttmux.pty.write(ptyId, `claude-internal --resume ${ws.lastSession!.sessionId}\r`)
+    }, 300)
+  }, [])
+
+  // 监听 pty-ready 事件
   useEffect(() => {
-    if (resumeTriggeredRef.current) return
-    // 等待 workspaces 恢复完毕且有 lastSession 数据
-    const wsWithSessions = workspaces.filter(ws => ws.lastSession?.sessionId && ws.cwd)
-    if (wsWithSessions.length === 0) return
-    resumeTriggeredRef.current = true
-
-    const runResumeQueue = async () => {
-      // 先恢复活跃 workspace，再恢复其余
-      const activeWs = wsWithSessions.find(ws => ws.id === activeWorkspaceId)
-      const others = wsWithSessions.filter(ws => ws.id !== activeWorkspaceId)
-      const ordered = activeWs ? [activeWs, ...others] : wsWithSessions
-
-      for (const ws of ordered) {
-        // 找到该 workspace 的 active pane
-        const leafIds = collectLeafPaneIds(ws.splits)
-        const targetPaneId = leafIds[0]
-        if (!targetPaneId) continue
-
-        // 等待 PTY 就绪（最多等 5s）
-        let ptyId: number | null = null
-        for (let attempt = 0; attempt < 10; attempt++) {
-          const pane = panes.get(targetPaneId)
-          if (pane?.ptyId != null) { ptyId = pane.ptyId; break }
-          await new Promise(r => setTimeout(r, 500))
-        }
-        if (ptyId == null) continue
-
-        // 幂等检测：检查是否已有 claude 进程在运行
-        try {
-          const isRunning = await window.ttmux.pty.isProcessRunning(ptyId, 'claude')
-          if (isRunning) continue
-        } catch {}
-
-        // 执行恢复：cd + resume
-        const isWindows = navigator.platform.toLowerCase().includes('win')
-        const cdCmd = isWindows ? `cd /d "${ws.cwd}"\r` : `cd "${ws.cwd}"\r`
-        window.ttmux.pty.write(ptyId, cdCmd)
-        await new Promise(r => setTimeout(r, 300))
-        window.ttmux.pty.write(ptyId, `claude-internal --resume ${ws.lastSession!.sessionId}\r`)
-        await new Promise(r => setTimeout(r, 500))
-      }
+    const handlePtyReady = (e: Event) => {
+      const detail = (e as CustomEvent).detail
+      if (!detail?.paneId || !detail?.ptyId) return
+      readyPtysRef.current.set(detail.paneId, detail.ptyId)
+      tryResumeWs(detail.paneId)
     }
+    window.addEventListener('ttmux:pty-ready', handlePtyReady)
+    return () => window.removeEventListener('ttmux:pty-ready', handlePtyReady)
+  }, [tryResumeWs])
 
-    // 延迟 2s 启动恢复队列，等 PTY 有时间初始化
-    const timer = setTimeout(runResumeQueue, 2000)
-    return () => clearTimeout(timer)
-  }, [workspaces, activeWorkspaceId, panes])
+  // 当 workspaces 更新（lastSession 填充）时，重试所有已就绪的 PTY
+  useEffect(() => {
+    for (const [paneId] of readyPtysRef.current) {
+      tryResumeWs(paneId)
+    }
+  }, [workspaces, tryResumeWs])
+
+  // ─── 渐进初始化：活跃 workspace 就绪后，逐个激活其余 workspace（每个间隔 800ms）───
+  useEffect(() => {
+    const inactive = workspaces.filter(ws => !initializedWsIds.has(ws.id))
+    if (inactive.length === 0) return
+    let idx = 0
+    const timer = setInterval(() => {
+      if (idx >= inactive.length) { clearInterval(timer); return }
+      setInitializedWsIds(prev => new Set(prev).add(inactive[idx].id))
+      idx++
+    }, 800)
+    return () => clearInterval(timer)
+  }, [workspaces.length]) // 只在 workspace 数量变化时重新调度
+
+  // 确保切换到的 workspace 立即加入已初始化集合
+  useEffect(() => {
+    setInitializedWsIds(prev => {
+      if (prev.has(activeWorkspaceId)) return prev
+      return new Set(prev).add(activeWorkspaceId)
+    })
+  }, [activeWorkspaceId])
 
   // ─── 会话持久化：关闭前保存工作区 ───
   useEffect(() => {
@@ -613,12 +633,14 @@ export default function App() {
         />
 
         <div className="flex-1 h-full overflow-hidden relative">
-          {!sessionLoaded ? (
-            <div className="flex-1 h-full flex items-center justify-center text-text-muted text-sm">Loading...</div>
-          ) : workspaces.map(ws => (
+          {workspaces.map(ws => {
+            const isActive = ws.id === activeWorkspaceId
+            const isReady = isActive || initializedWsIds.has(ws.id)
+            return (
             <div
               key={ws.id}
-              className={`absolute inset-0 flex overflow-hidden ${ws.id === activeWorkspaceId ? 'z-10 visible' : 'z-0 invisible pointer-events-none'}`}
+              className="absolute inset-0 overflow-hidden"
+              style={{ display: isReady ? 'flex' : 'none', zIndex: isActive ? 10 : 0, pointerEvents: isActive ? 'auto' : 'none' }}
             >
               <SplitContainer
                 node={ws.splits}
@@ -650,7 +672,8 @@ export default function App() {
                 isSinglePane={countLeaves(ws.splits) <= 1}
               />
             </div>
-          ))}
+            )
+          })}
         </div>
 
         {notifPanelOpen && (

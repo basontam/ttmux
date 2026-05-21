@@ -79,7 +79,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     if (!termRef.current) return
 
     const term = new Terminal({
-      fontFamily: '"Cascadia Code", "Microsoft YaHei", "Noto Sans CJK SC", Consolas, monospace',
+      fontFamily: '"Cascadia Code", "Sarasa Mono SC", "NSimSun", Consolas, monospace',
       fontSize: 14,
       lineHeight: 1.2,
       cursorBlink: true,
@@ -132,7 +132,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     term.loadAddon(serializeAddon)
     term.unicode.activeVersion = '11'
 
-    // 等待容器有实际尺寸再 open（避免非活跃 workspace 容器为 0 导致 dimensions undefined）
+    // 等待容器有实际尺寸再 open（非活跃 workspace 用 display:none，尺寸为 0）
     const openWhenReady = () => {
       const el = termRef.current
       if (!el) return
@@ -141,31 +141,19 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         try { term.loadAddon(new WebglAddon()) } catch {}
         postOpen()
       } else {
-        // 容器暂不可见（visibility:hidden 但有尺寸 或 offsetWidth=0）
-        // 尝试用 requestAnimationFrame 延迟一帧检测（absolute + visibility:hidden 的容器有尺寸）
-        requestAnimationFrame(() => {
-          const el2 = termRef.current
-          if (!el2) return
-          if (el2.offsetWidth > 0 && el2.offsetHeight > 0) {
-            term.open(el2)
-            try { term.loadAddon(new WebglAddon()) } catch {}
-            postOpen()
-          } else {
-            // 真正 0 尺寸 → ResizeObserver 等待
-            const ro = new ResizeObserver((entries) => {
-              for (const entry of entries) {
-                if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
-                  ro.disconnect()
-                  term.open(el2)
-                  try { term.loadAddon(new WebglAddon()) } catch {}
-                  postOpen()
-                  break
-                }
-              }
-            })
-            ro.observe(el2)
+        // 容器不可见，等待切换到该 workspace 时 display 变为 flex → 有尺寸
+        const ro = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+              ro.disconnect()
+              term.open(el)
+              try { term.loadAddon(new WebglAddon()) } catch {}
+              postOpen()
+              break
+            }
           }
         })
+        ro.observe(el)
       }
     }
 
