@@ -85,8 +85,11 @@ export default function ClaudeUsageBar({ paneId, cwd }: Props) {
 
       {/* 上下文使用 */}
       <span className={`flex items-center gap-1 ${ctxColor}`} title={`${state.contextTokens.toLocaleString()} / ${ctxLimit.toLocaleString()} tokens`}>
-        <span className="font-mono text-[10px]">
-          [{('█'.repeat(barFilled) + '░'.repeat(10 - barFilled))}]
+        <span className="inline-flex items-center gap-px">
+          <span className="text-[10px]">[</span>
+          <span className="inline-block h-2.5 rounded-sm bg-current" style={{ width: `${barFilled * 6}px` }} />
+          <span className="inline-block h-2.5 rounded-sm bg-current opacity-25" style={{ width: `${(10 - barFilled) * 6}px` }} />
+          <span className="text-[10px]">]</span>
         </span>
         <span>{ctxPct}%</span>
       </span>
