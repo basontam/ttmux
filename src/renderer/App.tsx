@@ -203,6 +203,9 @@ export default function App() {
       if (isRunning) return
     } catch {}
 
+    // 等待 shell 就绪（PowerShell 初始化需要时间）
+    await new Promise(r => setTimeout(r, 800))
+
     // cd + resume
     const isWindows = navigator.platform.toLowerCase().includes('win')
     const cdCmd = isWindows ? `cd /d "${ws.cwd}"\r` : `cd "${ws.cwd}"\r`
@@ -326,6 +329,11 @@ export default function App() {
 
   // 关闭指定 pane（如果是最后一个则不允许关闭）
   const closePaneById = useCallback((paneId: number) => {
+    // 显式杀掉 PTY（TerminalPane unmount 时不再自动 kill）
+    const pane = panes.get(paneId)
+    if (pane?.ptyId != null) {
+      try { window.ttmux.pty.kill(pane.ptyId) } catch {}
+    }
     setWorkspaces(prev => prev.map(ws => {
       if (ws.id !== activeWorkspaceId) return ws
       const result = removeLeaf(ws.splits, paneId)

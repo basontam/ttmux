@@ -1,7 +1,7 @@
 {
-  "version": "0.2.4",
-  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.4-x64-setup.exe",
-  "sha256": "27e850ff42b809ea877844096760798518e43b0edd514222c70c0299c1ed0d8f",
-  "releaseNotes": "修复状态栏用量色条高度不一致；含 v0.2.3 全部改进（等宽字体、秒开、会话恢复竞态修复）",
-  "releaseDate": "2026-05-21"
+  "version": "0.2.5",
+  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.5-x64-setup.exe",
+  "sha256": "31f82ce4c49517c5b51321260d5e0df65e6d4decd42a00759a86fc1546956b30",
+  "releaseNotes": "修复打开浏览器分屏时终端会话丢失；修复 auto-resume 时序问题",
+  "releaseDate": "2026-05-22"
 }

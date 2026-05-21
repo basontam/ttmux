@@ -57,6 +57,9 @@ interface Props {
   onUrlDetected?: (url: string, reason: 'localhost' | 'oauth' | 'other') => void
 }
 
+// 模块级缓存：paneId → 序列化的终端内容（用于 unmount/remount 时恢复）
+const terminalBufferCache = new Map<number, string>()
+
 export default function TerminalPane({ pane, onNotification, onUrlDetected }: Props) {
   const { theme: currentTheme } = useTheme()
   const termRef = useRef<HTMLDivElement>(null)
@@ -321,13 +324,39 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     function initPty(t: Terminal, cwd?: string, initCmd?: string) {
       const { cols, rows } = t
       const effectiveCwd = cwd || pane.cwd || undefined
-      console.log(`[TerminalPane] initPty cols=${cols} rows=${rows} cwd=${effectiveCwd || '(default)'}`)
 
       if (!window.ttmux?.pty) {
         t.write('\r\n\x1b[31m[ERROR] window.ttmux.pty is not available.\x1b[0m\r\n')
         return
       }
 
+      // 如果 pane 已有 PTY（remount 场景），重连而非新建
+      const existingPtyId = pane.ptyId
+      if (existingPtyId != null) {
+        console.log(`[TerminalPane] reattach paneId=${pane.id} ptyId=${existingPtyId}`)
+        ptyIdRef.current = existingPtyId
+        ;(t as any).__ptyId = existingPtyId
+
+        // 恢复缓存的终端内容
+        const cached = terminalBufferCache.get(pane.id)
+        if (cached) {
+          t.write(cached)
+          terminalBufferCache.delete(pane.id)
+        }
+
+        // 重新订阅 PTY 数据
+        window.ttmux.pty.onData((ptyId, data) => {
+          if (ptyId === existingPtyId) t.write(data)
+        })
+        t.onData((data) => { window.ttmux.pty.write(existingPtyId, data) })
+        t.onResize(({ cols, rows }) => { window.ttmux.pty.resize(existingPtyId, cols, rows) })
+
+        // resize 到当前尺寸
+        window.ttmux.pty.resize(existingPtyId, cols, rows)
+        return
+      }
+
+      console.log(`[TerminalPane] initPty cols=${cols} rows=${rows} cwd=${effectiveCwd || '(default)'}`)
       window.ttmux.pty.create({ cols, rows, cwd: effectiveCwd }).then(({ id }) => {
         ptyIdRef.current = id
         pane.ptyId = id
@@ -451,7 +480,13 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       termRef.current?.removeEventListener('contextmenu', contextMenuHandler)
       const resetHandler = (termRef.current as any)?.__resetPtyHandler
       if (resetHandler) window.removeEventListener('ttmux:reset-pty', resetHandler)
-      if (ptyIdRef.current !== null) window.ttmux.pty.kill(ptyIdRef.current)
+      // 不杀 PTY — 保存终端内容供 remount 恢复（split 树变化会触发 unmount/remount）
+      if (ptyIdRef.current !== null) {
+        try {
+          const content = serializeAddon.serialize()
+          if (content) terminalBufferCache.set(pane.id, content)
+        } catch {}
+      }
       term.dispose()
     }
   }, [])
