@@ -74,7 +74,7 @@ export default function ClaudeUsageBar({ paneId, cwd }: Props) {
     : null
 
   return (
-    <div className="h-6 flex items-center gap-3 px-3 bg-surface border-t border-border-subtle text-[11px] text-text-muted select-none">
+    <div className="h-6 flex items-center gap-3 px-3 bg-surface border-t border-border-subtle text-[11px] text-text-muted select-none cursor-default">
       {/* Claude 模型 */}
       {state.model && (
         <span className="flex items-center gap-1">

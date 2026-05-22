@@ -232,14 +232,14 @@ export default function FloatingBallApp() {
           padding: '10px 12px',
           boxShadow: '0 4px 16px rgba(0,0,0,0.7)',
         }}>
-          {/* 工具名 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+          {/* 工具名 + 命令摘要 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
             <span style={{ color: '#d4915c', fontSize: 11, fontFamily: 'monospace', fontWeight: 500 }}>
               {currentApproval.tool}
             </span>
-            {typeof currentApproval.toolInput === 'string' && currentApproval.toolInput && (
-              <span style={{ color: 'rgba(255,255,255,0.4)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                {currentApproval.toolInput.slice(0, 40)}
+            {getToolSummary(currentApproval) && (
+              <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: 11, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {getToolSummary(currentApproval)}
               </span>
             )}
           </div>
@@ -328,6 +328,21 @@ export default function FloatingBallApp() {
       </div>
     </div>
   )
+}
+
+function getToolSummary(approval: ApprovalRequest): string {
+  const input = approval.toolInput
+  if (typeof input === 'string') return input.slice(0, 80)
+  if (!input || typeof input !== 'object') return ''
+  // Bash: show command
+  if (input.command) return input.command.slice(0, 80)
+  // Write/Edit/Read: show file path
+  if (input.file_path) return input.file_path
+  // Grep: show pattern
+  if (input.pattern) return `/${input.pattern}/`
+  // fallback: first string value
+  const firstVal = Object.values(input).find(v => typeof v === 'string' && v.length > 0)
+  return typeof firstVal === 'string' ? firstVal.slice(0, 80) : ''
 }
 
 function getWaterColor(status: 'normal' | 'warning' | 'critical'): string {

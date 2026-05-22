@@ -2,6 +2,11 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 非输入元素不显示文本光标 */
+*:not(input):not(textarea):not([contenteditable="true"]) {
+  caret-color: transparent;
+}
+
 /* ═══ Warp Light Theme (Default) ═══ */
 :root,
 [data-theme="light"] {
