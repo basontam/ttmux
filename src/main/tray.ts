@@ -5,10 +5,20 @@ import { join } from 'path'
 let tray: Tray | null = null
 
 export function createTray(getMainWindow: () => BrowserWindow | null) {
-  // 使用空图标（生产应放真实图标）
-  const icon = nativeImage.createEmpty()
-  tray = new Tray(icon)
+  // 托盘图标：打包后从 extraResources，开发模式从项目 resources/
+  const trayIconPath = app.isPackaged
+    ? join(process.resourcesPath, 'tray-16.png')
+    : join(__dirname, '../../resources/tray-16.png')
+  let icon: Electron.NativeImage
+  try {
+    icon = nativeImage.createFromPath(trayIconPath)
+    if (icon.isEmpty()) throw new Error('empty')
+  } catch {
+    // fallback: 从 exe 提取
+    icon = nativeImage.createFromPath(app.getPath('exe')).resize({ width: 16, height: 16 })
+  }
 
+  tray = new Tray(icon)
   tray.setToolTip('ttmux — AI Terminal')
 
   const updateMenu = () => {
@@ -36,7 +46,9 @@ export function createTray(getMainWindow: () => BrowserWindow | null) {
       { type: 'separator' },
       {
         label: 'Quit',
-        click: () => app.quit(),
+        click: () => {
+          app.exit(0)
+        },
       },
     ])
     tray?.setContextMenu(menu)

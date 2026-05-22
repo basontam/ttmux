@@ -255,24 +255,20 @@ export default function App() {
     })
   }, [activeWorkspaceId])
 
-  // ─── 会话持久化：关闭前保存工作区 ───
+  // ─── 会话持久化：workspaces 变化时立即保存 ───
   useEffect(() => {
-    const saveCurrentSession = () => {
-      if (!window.ttmux?.session?.save) return
-      const data = {
-        version: 1,
-        workspaces: workspaces.map(ws => ({
-          uuid: ws.uuid,
-          name: ws.name,
-          cwd: ws.cwd || '',
-          splitLayout: ws.splits,
-        })),
-        activeWorkspaceIndex: workspaces.findIndex(ws => ws.id === activeWorkspaceId),
-      }
-      window.ttmux.session.save(data)
+    if (!window.ttmux?.session?.save) return
+    const data = {
+      version: 1,
+      workspaces: workspaces.map(ws => ({
+        uuid: ws.uuid,
+        name: ws.name,
+        cwd: ws.cwd || '',
+        splitLayout: ws.splits,
+      })),
+      activeWorkspaceIndex: workspaces.findIndex(ws => ws.id === activeWorkspaceId),
     }
-    window.addEventListener('beforeunload', saveCurrentSession)
-    return () => window.removeEventListener('beforeunload', saveCurrentSession)
+    window.ttmux.session.save(data)
   }, [workspaces, activeWorkspaceId])
 
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
@@ -633,7 +629,13 @@ export default function App() {
             }
             const pane = panes.get(activeWorkspace.activePaneId)
             if (pane?.ptyId !== null && pane?.ptyId !== undefined) {
-              const text = path.includes(' ') ? `"${path}"` : path
+              // 用相对路径（相对 workspace cwd），更简洁
+              const cwd = activeWorkspace.cwd || ''
+              let displayPath = path
+              if (cwd && path.toLowerCase().startsWith(cwd.toLowerCase())) {
+                displayPath = path.slice(cwd.length).replace(/^[\\/]/, '')
+              }
+              const text = displayPath.includes(' ') ? `"${displayPath}"` : displayPath
               window.ttmux?.pty?.write(pane.ptyId, text)
             }
           }}

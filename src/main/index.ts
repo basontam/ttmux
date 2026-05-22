@@ -1,5 +1,5 @@
 // Electron 主进程 — 窗口管理 + PTY 进程池
-import { app, BrowserWindow, ipcMain, shell, Notification, webContents } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, Notification, webContents, nativeImage } from 'electron'
 import { join } from 'path'
 import * as pty from 'node-pty'
 import { saveSession, loadSession } from './session'
@@ -17,18 +17,42 @@ import { setupVaultIPC } from './vault'
 import { setupUrlDetectorIPC } from './urlDetector'
 import { buildAppMenu, loadRecent, addRecent, clearRecent } from './appMenu'
 import { setupAutoUpdater } from './updater'
+import { createFloatingBall, destroyFloatingBall } from './floatingBall'
+
+// 退出标志 — 区分"关闭窗口到托盘"和"真正退出"
+let isQuitting = false
+app.on('before-quit', () => {
+  isQuitting = true
+  ptyProcesses.forEach(proc => proc.kill())
+  ptyProcesses.clear()
+  cleanupSshConnections()
+  stopSocketServer()
+  destroyFloatingBall()
+  destroyTray()
+})
 
 // PTY 实例池
 const ptyProcesses = new Map<number, pty.IPty>()
 let nextPtyId = 1
 
 function createWindow(): BrowserWindow {
+  // 窗口图标：打包后从 extraResources，开发模式从项目 resources/
+  const iconPath = app.isPackaged
+    ? join(process.resourcesPath, 'icon-256.png')
+    : join(__dirname, '../../resources/icon-256.png')
+  let windowIcon: Electron.NativeImage | undefined
+  try {
+    const img = nativeImage.createFromPath(iconPath)
+    if (!img.isEmpty()) windowIcon = img
+  } catch {}
+
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 800,
     minHeight: 500,
     backgroundColor: '#ffffff',
+    icon: windowIcon,
     show: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
@@ -51,6 +75,15 @@ function createWindow(): BrowserWindow {
   }
 
   win.once('ready-to-show', () => win.show())
+
+  // 点击关闭按钮时隐藏到托盘，而非退出
+  win.on('close', (e) => {
+    if (!isQuitting) {
+      e.preventDefault()
+      win.hide()
+    }
+  })
+
   return win
 }
 
@@ -277,18 +310,21 @@ app.whenReady().then(() => {
     console.warn('Tray creation failed:', e.message)
   }
 
+  // 创建悬浮球
+  try {
+    createFloatingBall(() => BrowserWindow.getAllWindows()[0])
+  } catch (e: any) {
+    console.warn('FloatingBall creation failed:', e.message)
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })
 
 app.on('window-all-closed', () => {
-  ptyProcesses.forEach(proc => proc.kill())
-  ptyProcesses.clear()
-  cleanupSshConnections()
-  stopSocketServer()
-  destroyTray()
-  app.quit()
+  // 不退出 — 窗口关闭只是隐藏到托盘
+  // 真正退出由托盘 Quit 菜单触发 app.exit()
 })
 
 // ─── 工具函数 ───

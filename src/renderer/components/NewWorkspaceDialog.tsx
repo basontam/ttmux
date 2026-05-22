@@ -36,7 +36,7 @@ export default function NewWorkspaceDialog({ defaultName, onConfirm, onCancel }:
           onChange={e => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={defaultName}
-          className="w-full px-3 py-2 bg-term-bg text-text-primary text-sm rounded-lg border border-border-subtle focus:border-accent focus:outline-none"
+          className="w-full px-3 py-2 bg-term-bg text-text-primary text-sm rounded-lg border border-border focus:border-accent focus:outline-none"
         />
         <div className="flex justify-end gap-2 mt-4">
           <button

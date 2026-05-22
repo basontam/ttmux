@@ -22,7 +22,10 @@ export default defineConfig({
     build: {
       outDir: 'dist/preload',
       lib: {
-        entry: 'src/preload/index.ts',
+        entry: {
+          index: 'src/preload/index.ts',
+          floatingBall: 'src/preload/floatingBall.ts'
+        },
         formats: ['cjs']
       },
       rollupOptions: {
@@ -35,7 +38,13 @@ export default defineConfig({
   renderer: {
     root: 'src/renderer',
     build: {
-      outDir: 'dist/renderer'
+      outDir: 'dist/renderer',
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, 'src/renderer/index.html'),
+          floatingBall: resolve(__dirname, 'src/renderer/floatingBall.html')
+        }
+      }
     },
     plugins: [react()],
     resolve: {

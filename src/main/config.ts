@@ -19,6 +19,7 @@ export interface Config {
   notificationSound: boolean
   customCommands?: CustomCommand[]
   updateServerUrl?: string
+  floatingBallPosition?: { x: number; y: number }
 }
 
 export interface CustomCommand {

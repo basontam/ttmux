@@ -1,7 +1,7 @@
 {
-  "version": "0.2.5",
-  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.2.5-x64-setup.exe",
-  "sha256": "31f82ce4c49517c5b51321260d5e0df65e6d4decd42a00759a86fc1546956b30",
-  "releaseNotes": "修复打开浏览器分屏时终端会话丢失；修复 auto-resume 时序问题",
-  "releaseDate": "2026-05-22"
+  "version": "0.3.5",
+  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.3.5-x64-setup.exe",
+  "sha256": "b8b8a963d0586615a9bf3fd127f36d0b5c667c44ad80dd86a1d60705054a2855",
+  "releaseNotes": "",
+  "releaseDate": "2026-05-23"
 }

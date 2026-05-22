@@ -436,19 +436,31 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       const internalPath = e.dataTransfer?.getData('application/x-ttmux-path')
                          || e.dataTransfer?.getData('text/plain')
       if (internalPath && /^[A-Za-z]:|^\//i.test(internalPath)) {
-        const text = internalPath.includes(' ') ? `"${internalPath}"` : internalPath
+        // 转为相对路径（相对终端 CWD）
+        const cwd = pane.cwd || ''
+        let displayPath = internalPath
+        if (cwd && internalPath.toLowerCase().startsWith(cwd.toLowerCase())) {
+          displayPath = internalPath.slice(cwd.length).replace(/^[\\/]/, '')
+        }
+        const text = displayPath.includes(' ') ? `"${displayPath}"` : displayPath
         window.ttmux.pty.write(ptyId, text)
         return
       }
 
       // 2. 来自外部资源管理器的文件拖拽（dataTransfer.files）
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        const cwd = pane.cwd || ''
         const paths = Array.from(e.dataTransfer.files).map(f => f.path).filter(Boolean)
-        if (paths.length > 0 && window.ttmux?.paste) {
-          const pathStr = await window.ttmux.paste.filePaths(paths)
-          if (pathStr) {
-            window.ttmux.pty.write(ptyId, pathStr)
-          }
+        if (paths.length > 0) {
+          // 在 CWD 内的文件用相对路径，否则用完整路径
+          const displayPaths = paths.map(p => {
+            if (cwd && p.toLowerCase().startsWith(cwd.toLowerCase())) {
+              return p.slice(cwd.length).replace(/^[\\/]/, '')
+            }
+            return p
+          })
+          const text = displayPaths.map(p => p.includes(' ') ? `"${p}"` : p).join(' ')
+          window.ttmux.pty.write(ptyId, text)
         }
       }
     }

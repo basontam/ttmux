@@ -6,6 +6,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
+import { clearPendingApprovals } from './floatingBall'
 
 export interface ClaudeState {
   sessionId: string | null         // jsonl 文件名（去 .jsonl）
@@ -63,7 +64,7 @@ function emptyState(): ClaudeState {
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
     contextTokens: 0,
-    contextLimit: 200_000,
+    contextLimit: 1_000_000,
     todos: [],
     gitBranch: null,
   }
@@ -126,19 +127,27 @@ function inferContextLimit(model: string | null, contextTokens: number): number 
   // 如果实测 token 超过 200K，必然是 1M 窗口
   if (contextTokens > 200_000) return 1_000_000
 
-  // 优先从 settings.json 读取用户选择的模型（含 [1m] 标记）
+  // 优先从 settings.json 读取用户选择的模型
   const settingsModel = readSettingsModel()
-  if (settingsModel) {
-    if (settingsModel.includes('[1m]')) return 1_000_000
-  }
+  if (settingsModel && is1MModel(settingsModel)) return 1_000_000
 
   // 退而求其次，看 jsonl 中的 model 字段
-  if (model) {
-    if (model.includes('[1m]')) return 1_000_000
-  }
+  if (model && is1MModel(model)) return 1_000_000
 
-  // 默认 200K
-  return 200_000
+  // 如果明确检测到旧小模型（haiku-3, sonnet-3.5 旧版等），才返回 200K
+  if (model && /haiku-3|sonnet-3\.5|claude-3-/.test(model)) return 200_000
+
+  // 默认 1M（当前所有 Claude 4.x 模型都是 1M 窗口）
+  return 1_000_000
+}
+
+// 判断模型是否是 1M 上下文窗口
+function is1MModel(model: string): boolean {
+  if (model.includes('[1m]') || model.includes('1m')) return true
+  if (model.includes('opus')) return true
+  if (/claude-sonnet-4|claude-4|sonnet-4/i.test(model)) return true
+  if (/1000k|1024k/i.test(model)) return true
+  return false
 }
 
 // 读取 claude/claude-internal settings.json 中的 model 字段
@@ -240,6 +249,8 @@ function processJsonlLine(line: string, state: ClaudeState, countedReqs: Set<str
     if (Array.isArray(content) && content.some((c: any) => c.type === 'tool_result')) {
       state.currentTool = null
     }
+    // user message 发出后 → Claude 正在思考/处理
+    state.isWorking = true
   }
 }
 
@@ -378,12 +389,21 @@ export function setupClaudeMonitorIPC() {
   })
 
   // 后台轮询：每秒推送状态变化给所有渲染进程
+  let prevAnyWorking = false
   setInterval(() => {
     const states: Record<number, ClaudeState> = {}
+    let anyWorking = false
     for (const [id, m] of monitors) {
       tickMonitor(m)
       states[id] = m.state
+      if (m.state.isWorking || m.state.currentTool) anyWorking = true
     }
+    // 状态从"非工作"变为"工作" → 说明用户在终端授权了，清除悬浮球 badge
+    if (anyWorking && !prevAnyWorking) {
+      clearPendingApprovals()
+    }
+    prevAnyWorking = anyWorking
+
     BrowserWindow.getAllWindows().forEach(win => {
       win.webContents.send('claude:update', states)
     })
