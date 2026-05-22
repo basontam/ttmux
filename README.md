@@ -1,87 +1,150 @@
-# ttmux — AI 原生终端多路复用器
+# ttmux — AI-Native Terminal Multiplexer for Windows
 
-一款面向 AI 编码时代设计的 Windows 终端工具，深度集成 Claude Code / Codex 等 AI Agent 的会话管理与上下文监控。
+> Claude Code / Codex / Gemini 等 AI Agent 的可视化终端伴侣，让命令行 AI 编程体验提升一个维度。
 
-## 特性
+## 为什么用 ttmux？
 
-### 终端核心
-- 多标签 + 分屏（水平/垂直），支持拖拽调整大小
+原生 Claude Code 是一个纯 CLI 工具——你在黑底白字的终端里和 AI 对话，没有可视化反馈、没有多会话管理、没有上下文感知。ttmux 不是替代 Claude Code，而是**包裹它**，在不改变任何 Agent 行为的前提下，给你一个现代化的操作界面。
+
+### 对比原生 Claude Code CLI
+
+| 痛点 | 原生 CLI | ttmux |
+|------|----------|-------|
+| **上下文用量** | 看不到，只能猜 | 底部状态栏实时显示占用百分比、token 数 |
+| **多项目切换** | 开多个终端窗口，互相遮挡 | 侧边栏 Workspace 一键切换，各自独立 |
+| **会话恢复** | 手动找 session ID，输入 `--resume` | Vault 面板浏览所有历史会话，双击即恢复 |
+| **文件预览** | 切到资源管理器看 | 右侧面板即时预览代码/图片/PDF/Word/Excel/PPT |
+| **Git 状态** | 手动 `git diff` | 右侧面板一键查看当前 Diff |
+| **工具审批** | 终端里等着按 y/n | 悬浮球弹窗，显示具体命令，一键 Allow/Deny |
+| **成本追踪** | 无 | 实时显示消耗金额（通过 hook 数据） |
+| **窗口布局** | 无分屏 | 水平/垂直任意分屏，布局自动保存 |
+| **截图粘贴** | 需要先保存文件再引用路径 | Ctrl+V 直接粘贴截图，自动生成路径 |
+
+### 核心优势
+
+1. **零侵入** — 不修改任何 Agent 的行为或配置，只读取它们的本地数据
+2. **多 Agent 支持** — Claude Code、Claude Code Internal、Codex、OpenCode、Gemini，统一管理
+3. **上下文可视化** — 实时看到 token 消耗、剩余空间，避免上下文爆满时措手不及
+4. **悬浮球审批** — 全局置顶的审批入口，即使 ttmux 不在前台也能快速响应权限请求
+5. **会话不丢失** — 关闭 ttmux 后重启，自动恢复所有工作区布局和终端状态
+
+---
+
+## 功能概览
+
+### 终端
+
+- 多 Workspace + 分屏（水平/垂直），拖拽调整比例
 - 基于 xterm.js + node-pty，完整支持 PowerShell / CMD / WSL
-- Tab 命令自动补全（扫描 PATH + 历史命令 + Shift+Tab 循环候选）
-- 内嵌浏览器面板（多标签、链接拦截在面板内打开）
+- Tab 自动补全（PATH 命令 + 历史命令 + Shift+Tab 循环候选）
+- 内嵌浏览器面板（多标签、链接自动在面板内打开）
+- 智能粘贴：截图 Ctrl+V 直接保存并插入路径；文件拖拽插入路径
+- 自定义命令（通过项目下 `ttmux.json` 定义快捷命令）
 
 ### AI Agent 集成
-- **Vault 会话浏览** — 自动扫描 Claude Code / Claude Code Internal / Codex / Gemini 的本地会话历史，按 Agent / 文件夹分组展示
-- **双击恢复会话** — 自动 cd 到对应工作目录 + `agent --resume <sessionId>`，无缝继续之前的 AI 对话
-- **Open Recent** — 选择最近工作区后自动运行默认 Agent 的 `-c` 恢复最近会话
-- **实时上下文监控** — 底部状态栏显示当前 Claude 会话的模型、上下文占用率、累计输出 token、当前工具调用、Todo 进度
-- **模型感知** — 从 `settings.json` 读取用户选择的模型（含 `[1m]` 标记），准确计算 context limit
 
-### 界面设计
-- Warp 风格浅色/深色主题（基于 Warp 官方配色），通过 CSS 变量实现实时切换
-- 应用菜单（File / Edit / View / Window / Help），含 Open Folder、Open Recent、Split 等
-- 侧边栏工作区管理（多工作区 + 重命名 + 切换目录）
-- 右侧面板：文件树 / Git Diff / Vault / 智能预览（PDF/Word/Excel/PPT/图片/代码/媒体）
+- **Vault 会话浏览** — 扫描 Claude / Codex / Gemini 的本地会话目录，按 Agent 和文件夹分组
+- **双击恢复** — 自动 `cd` 到工作目录 + `agent --resume <sessionId>`
+- **Open Recent** — 选择最近文件夹后自动启动 Agent 恢复最近会话
+- **实时监控** — 状态栏显示：模型名、上下文占用率（进度条）、累计输出 token、当前工具调用、Todo 进度、消耗金额
+- **悬浮球** — 全局置顶的上下文水位指示 + 工具审批弹窗（显示具体 bash 命令或文件路径）
+- **Session Auto-Resume** — 启动 ttmux 时自动恢复上次的全部工作区布局
+
+### 界面
+
+- Warp 风格浅色/深色主题，CSS 变量实时切换
+- 侧边栏：Workspace 列表 + Git Branch 显示 + 最近会话摘要
+- 右侧面板：文件树 / Git Diff / Vault / 智能预览
+- 智能预览支持：代码高亮、PDF、Word、Excel、PPT、图片、音视频
+- 命令面板（Ctrl+Shift+P）
+- 系统托盘最小化 + 后台运行
 
 ### 设置
-- 默认 Agent 配置（claude-internal / claude / codex / gemini）
-- 字体选择（预置 10 种等宽字体）
-- 主题切换（Warp Light / Warp Dark）
-- Shell 选择、字号、行高、光标样式等
 
-## 快速开始
+- 默认 Agent（claude-internal / claude / codex / gemini）
+- 字体（预置 10 种等宽字体）
+- 主题（Warp Light / Warp Dark）
+- Shell（PowerShell / CMD / WSL / 自定义）
+- 字号、行高、光标样式
+- 自动更新服务器地址
 
-### 环境要求
-- Node.js >= 18
-- Windows 10/11（当前仅支持 Windows）
+---
 
-### 安装依赖
+## 环境要求
+
+- **操作系统**：Windows 10 / 11（x64）
+- **Node.js**：>= 18
+- **构建工具**：Inno Setup 6（仅打包 installer 时需要）
+
+## 安装
+
+### 方式一：下载安装包
+
+从 Release 页面下载 `ttmux-x.y.z-x64-setup.exe`，运行安装即可。
+
+### 方式二：从源码构建
+
 ```bash
+# 克隆项目
+git clone <repo-url>
+cd ttmux
+
+# 安装依赖
 npm install
-```
 
-### 开发模式
-```bash
+# 开发模式（热重载）
 npm run dev
+
+# 生产构建
+npx electron-vite build
+
+# 打包为可分发的 EXE
+node pack.cjs
+
+# 打包为 Setup 安装程序（需要 Inno Setup 6）
+# 参见 RELEASE.md 了解完整发版流程
 ```
 
-### 构建
-```bash
-npm run build
-```
+---
 
-### 打包 EXE
-```bash
-build_exe.bat
-```
-输出到 `D:\ttmux-build\ttmux-win32-x64\ttmux.exe`（约 444MB）。
+## 使用
 
-## 项目结构
+### 启动后
 
-```
-src/
-├── main/                 # Electron 主进程
-│   ├── index.ts         # 窗口管理 + PTY + IPC
-│   ├── appMenu.ts       # 应用菜单（File/Edit/View/Window/Help）
-│   ├── claudeMonitor.ts # Claude 用量实时监控
-│   ├── vault.ts         # AI Agent 会话历史扫描
-│   ├── filesystem.ts    # 文件系统 IPC
-│   ├── ssh.ts           # SSH 远程连接
-│   └── ...
-├── preload/             # 预加载脚本（安全暴露 IPC API）
-├── renderer/            # 渲染进程（React + Tailwind）
-│   ├── App.tsx          # 主布局 + 主题 Context
-│   ├── components/      # UI 组件
-│   │   ├── TerminalPane.tsx    # 终端面板（xterm.js + 补全）
-│   │   ├── VaultPane.tsx       # 会话历史浏览/恢复
-│   │   ├── BrowserPane.tsx     # 内嵌浏览器
-│   │   ├── SettingsPanel.tsx   # 设置面板
-│   │   └── ...
-│   └── utils/
-│       ├── themeConfig.ts      # Warp Light/Dark 主题定义
-│       └── completionEngine.ts # Tab 补全引擎
-└── cli/                 # CLI 工具（ttmux 命令行接口）
-```
+1. ttmux 打开后自动恢复上次的工作区布局
+2. 默认创建一个 PowerShell 终端
+3. 在终端中输入 `claude`（或你配置的默认 Agent）即可开始 AI 编程
+
+### 常用操作
+
+- **切换工作区**：点击侧边栏 / Ctrl+1~4
+- **新建工作区**：Ctrl+Shift+T
+- **分屏**：Ctrl+Shift+D（水平）/ Ctrl+Shift+E（垂直）
+- **文件树**：Ctrl+Shift+F
+- **Git Diff**：Ctrl+Shift+G
+- **Vault 会话历史**：Ctrl+Shift+V
+- **命令面板**：Ctrl+Shift+P
+- **设置**：Ctrl+,
+- **Tab 补全**：Tab 接受 / Shift+Tab 循环候选
+
+### 悬浮球
+
+悬浮球始终置顶显示在屏幕右侧：
+- **水位高度** = 当前 Claude 会话的上下文占用百分比
+- **颜色**：绿色 → 黄色（>70%） → 红色（>90%）
+- **呼吸光环** = Claude 正在工作
+- **红色 badge** = 有待审批的工具调用
+- 点击悬浮球展开审批面板，显示工具名 + 具体命令，可 Allow / Deny / Always Allow
+
+### Vault（会话历史）
+
+右侧面板切换到 Vault，可以看到所有 Agent 的历史会话：
+- 按 Agent 类型（Claude / Codex / Gemini）分组
+- 按工作目录分组
+- 显示会话标题、消息数、最后更新时间
+- **双击** 任意会话 → 自动在当前终端中恢复该会话
+
+---
 
 ## 快捷键
 
@@ -92,21 +155,66 @@ src/
 | Ctrl+Shift+E | 垂直分屏 |
 | Ctrl+Shift+W | 关闭工作区 |
 | Ctrl+Shift+B | 切换侧边栏 |
-| Ctrl+Shift+F | 切换文件树 |
-| Ctrl+Shift+G | 切换 Git Diff |
-| Ctrl+Shift+V | 切换 Vault（会话历史） |
+| Ctrl+Shift+F | 文件树 |
+| Ctrl+Shift+G | Git Diff |
+| Ctrl+Shift+V | Vault（会话历史） |
 | Ctrl+Shift+P | 命令面板 |
 | Ctrl+O | 打开文件夹 |
 | Ctrl+, | 设置 |
-| Tab | 接受自动补全 |
-| Shift+Tab | 循环切换补全候选 |
+| Ctrl+1~4 | 切换工作区 1~4 |
+| Tab | 接受补全 |
+| Shift+Tab | 循环候选 |
+
+---
+
+## 项目结构
+
+```
+src/
+├── main/                    # Electron 主进程
+│   ├── index.ts            # 窗口管理 + PTY 进程池 + IPC
+│   ├── claudeMonitor.ts    # Claude 会话实时监控（解析 JSONL）
+│   ├── floatingBall.ts     # 悬浮球窗口 + 审批管道
+│   ├── vault.ts            # AI Agent 会话历史扫描
+│   ├── session.ts          # 工作区布局保存/恢复
+│   ├── filesystem.ts       # 文件树、Git diff/status
+│   ├── ssh.ts              # SSH 远程连接
+│   ├── updater.ts          # 自动更新（拉取 latest.json 对比版本）
+│   ├── smartPaste.ts       # 截图粘贴 + 文件拖拽
+│   ├── customCommands.ts   # 项目自定义命令
+│   ├── appMenu.ts          # 原生菜单
+│   ├── tray.ts             # 系统托盘
+│   └── config.ts           # 用户配置读写
+├── preload/                 # contextBridge 安全桥接
+│   ├── index.ts            # 主窗口 API
+│   └── floatingBall.ts     # 悬浮球 API
+├── renderer/                # React 渲染进程
+│   ├── App.tsx             # 主布局 + 状态管理
+│   ├── components/
+│   │   ├── TerminalPane    # xterm.js 终端
+│   │   ├── ClaudeUsageBar  # 底部 AI 状态栏
+│   │   ├── VaultPane       # 会话历史浏览
+│   │   ├── BrowserPane     # 内嵌浏览器
+│   │   ├── SplitContainer  # 递归分屏布局
+│   │   ├── RightPanel      # 文件树/Diff/Vault/预览
+│   │   ├── SmartPreview    # PDF/Word/Excel/PPT/代码/媒体
+│   │   └── ...
+│   ├── floatingBall/       # 悬浮球 UI（独立窗口）
+│   ├── hooks/              # useHotkeys 等
+│   └── utils/              # 主题、补全引擎、Agent 检测
+└── cli/                     # ttmux CLI 工具
+```
 
 ## 技术栈
 
-- **运行时**: Electron 33 + Node.js
-- **前端**: React 18 + TypeScript + Tailwind CSS
-- **终端**: xterm.js 5 + node-pty
-- **构建**: electron-vite + electron-packager
+| 层 | 技术 |
+|----|------|
+| 运行时 | Electron 33 + Node.js |
+| 前端 | React 18 + TypeScript + Tailwind CSS |
+| 终端 | xterm.js 5 + WebGL renderer + node-pty |
+| 构建 | electron-vite + @electron/packager + Inno Setup |
+| 文档预览 | pdfjs-dist + mammoth + xlsx + jszip |
+| 远程连接 | ssh2 |
 
 ## License
 
