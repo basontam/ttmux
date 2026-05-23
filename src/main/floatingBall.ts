@@ -107,6 +107,23 @@ export function createFloatingBall(getMainWindow: () => BrowserWindow | null) {
     } catch {}
   })
 
+  // 复杂审批：用户点击"回到 App"，销毁 socket（hook 回退到终端原生 UI），聚焦主窗口，清除 badge
+  ipcMain.handle('floatingBall:dismissToMain', (_event, approvalId: number) => {
+    const idx = pendingApprovals.findIndex(a => a.id === approvalId)
+    if (idx !== -1) {
+      const approval = pendingApprovals[idx]
+      pendingApprovals.splice(idx, 1)
+      try { approval.socket.destroy() } catch {}
+      broadcastApprovalCount()
+    }
+    const main = getMainWindow()
+    if (main) {
+      if (main.isMinimized()) main.restore()
+      main.show()
+      main.focus()
+    }
+  })
+
   // 审批响应：用户在弹窗中 allow/deny/always_allow
   ipcMain.handle('floatingBall:approvalResponse', (_event, approvalId: number, response: string) => {
     const idx = pendingApprovals.findIndex(a => a.id === approvalId)
@@ -218,6 +235,7 @@ export function destroyFloatingBall() {
   ipcMain.removeHandler('floatingBall:focusMain')
   ipcMain.removeHandler('floatingBall:hide')
   ipcMain.removeHandler('floatingBall:resize')
+  ipcMain.removeHandler('floatingBall:dismissToMain')
   ipcMain.removeHandler('floatingBall:approvalResponse')
   if (floatingBallWin && !floatingBallWin.isDestroyed()) {
     floatingBallWin.close()

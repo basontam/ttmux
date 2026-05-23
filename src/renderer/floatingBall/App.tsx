@@ -215,6 +215,14 @@ export default function FloatingBallApp() {
     if (pendingApprovals.length <= 1) { setShowPopup(false); (window as any).floatingBall?.resize(false) }
   }, [pendingApprovals, customInput])
 
+  const handleDismissToMain = useCallback(() => {
+    const current = pendingApprovals[0]
+    if (!current) return
+    ;(window as any).floatingBall?.dismissToMain(current.id)
+    setPendingApprovals(prev => prev.slice(1))
+    if (pendingApprovals.length <= 1) { setShowPopup(false); (window as any).floatingBall?.resize(false) }
+  }, [pendingApprovals])
+
   const waterColor = getWaterColor(waterStatus)
   const glowColor = getGlowColor(glowStatus)
   const badgeCount = pendingApprovals.length
@@ -222,7 +230,7 @@ export default function FloatingBallApp() {
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center' }}>
-      {/* ── claude-island 风格审批面板（球左侧） ── */}
+      {/* ── 审批面板（球左侧）── */}
       {showPopup && currentApproval && (
         <div style={{
           width: 260,
@@ -243,43 +251,61 @@ export default function FloatingBallApp() {
               </span>
             )}
           </div>
-          {/* 按钮行: Deny / Always / Allow */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-            <button onClick={handleDeny} style={{
-              padding: '5px 10px', borderRadius: 20, border: 'none', cursor: 'pointer',
-              background: 'rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.6)',
-              fontSize: 11, fontWeight: 500,
-            }}>Deny</button>
-            <button onClick={handleAlwaysAllow} style={{
-              padding: '5px 10px', borderRadius: 20, border: 'none', cursor: 'pointer',
-              background: 'rgba(255,255,255,0.2)', color: 'rgba(255,255,255,0.85)',
-              fontSize: 11, fontWeight: 500,
-            }}>Always</button>
-            <button onClick={handleApprove} style={{
-              padding: '5px 10px', borderRadius: 20, border: 'none', cursor: 'pointer',
-              background: 'rgba(255,255,255,0.9)', color: '#000',
-              fontSize: 11, fontWeight: 500,
-            }}>Allow</button>
-          </div>
-          {/* 自定义输入 */}
-          <div style={{ display: 'flex', gap: 4, marginTop: 8 }}>
-            <input
-              value={customInput}
-              onChange={e => setCustomInput(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') handleCustomSend() }}
-              placeholder="Type something..."
-              style={{
-                flex: 1, padding: '4px 8px', borderRadius: 12,
-                background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)',
-                color: 'rgba(255,255,255,0.85)', fontSize: 11, outline: 'none',
-              }}
-            />
-            <button onClick={handleCustomSend} style={{
-              padding: '4px 8px', borderRadius: 12, border: 'none', cursor: 'pointer',
-              background: 'rgba(255,255,255,0.15)', color: 'rgba(255,255,255,0.7)',
-              fontSize: 11, fontWeight: 500,
-            }}>Send</button>
-          </div>
+
+          {isComplexApproval(currentApproval) ? (
+            /* 复杂审批：提示回到终端处理 */
+            <>
+              <div style={{ color: 'rgba(255,255,255,0.5)', fontSize: 11, marginBottom: 8, lineHeight: 1.4 }}>
+                需要在终端中确认
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button onClick={handleDismissToMain} style={{
+                  padding: '5px 12px', borderRadius: 20, border: 'none', cursor: 'pointer',
+                  background: 'rgba(255,255,255,0.9)', color: '#000',
+                  fontSize: 11, fontWeight: 500,
+                }}>回到 App</button>
+              </div>
+            </>
+          ) : (
+            /* 简单审批：Deny / Always / Allow + 自定义输入 */
+            <>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                <button onClick={handleDeny} style={{
+                  padding: '5px 10px', borderRadius: 20, border: 'none', cursor: 'pointer',
+                  background: 'rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.6)',
+                  fontSize: 11, fontWeight: 500,
+                }}>Deny</button>
+                <button onClick={handleAlwaysAllow} style={{
+                  padding: '5px 10px', borderRadius: 20, border: 'none', cursor: 'pointer',
+                  background: 'rgba(255,255,255,0.2)', color: 'rgba(255,255,255,0.85)',
+                  fontSize: 11, fontWeight: 500,
+                }}>Always</button>
+                <button onClick={handleApprove} style={{
+                  padding: '5px 10px', borderRadius: 20, border: 'none', cursor: 'pointer',
+                  background: 'rgba(255,255,255,0.9)', color: '#000',
+                  fontSize: 11, fontWeight: 500,
+                }}>Allow</button>
+              </div>
+              <div style={{ display: 'flex', gap: 4, marginTop: 8 }}>
+                <input
+                  value={customInput}
+                  onChange={e => setCustomInput(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleCustomSend() }}
+                  placeholder="Type something..."
+                  style={{
+                    flex: 1, padding: '4px 8px', borderRadius: 12,
+                    background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)',
+                    color: 'rgba(255,255,255,0.85)', fontSize: 11, outline: 'none',
+                  }}
+                />
+                <button onClick={handleCustomSend} style={{
+                  padding: '4px 8px', borderRadius: 12, border: 'none', cursor: 'pointer',
+                  background: 'rgba(255,255,255,0.15)', color: 'rgba(255,255,255,0.7)',
+                  fontSize: 11, fontWeight: 500,
+                }}>Send</button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -343,6 +369,17 @@ function getToolSummary(approval: ApprovalRequest): string {
   // fallback: first string value
   const firstVal = Object.values(input).find(v => typeof v === 'string' && v.length > 0)
   return typeof firstVal === 'string' ? firstVal.slice(0, 80) : ''
+}
+
+// 复杂审批判断：toolInput 中任意字符串 > 80 字符或包含换行
+function isComplexApproval(approval: ApprovalRequest): boolean {
+  const input = approval.toolInput
+  if (typeof input === 'string') return input.length > 80 || input.includes('\n')
+  if (!input || typeof input !== 'object') return false
+  for (const val of Object.values(input)) {
+    if (typeof val === 'string' && (val.length > 80 || val.includes('\n'))) return true
+  }
+  return false
 }
 
 function getWaterColor(status: 'normal' | 'warning' | 'critical'): string {

@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('floatingBall', {
   },
   // 发送审批响应
   respondApproval: (approvalId: number, response: string) => ipcRenderer.invoke('floatingBall:approvalResponse', approvalId, response),
+  // 复杂审批：销毁 socket（hook 回退到终端）并聚焦主窗口
+  dismissToMain: (approvalId: number) => ipcRenderer.invoke('floatingBall:dismissToMain', approvalId),
   // 窗口动态 resize（弹窗展开/收起）
   resize: (expanded: boolean) => ipcRenderer.invoke('floatingBall:resize', expanded),
   // 聚焦主窗口
