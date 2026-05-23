@@ -174,6 +174,7 @@ function startApprovalPipe() {
             id: nextApprovalId++,
             tool: req.tool || 'unknown',
             toolInput: req.toolInput || req.input || {},
+            hookEvent: req.hookEventName || 'PermissionRequest',
             timestamp: Date.now(),
             socket,
           }
@@ -184,6 +185,7 @@ function startApprovalPipe() {
               id: approval.id,
               tool: approval.tool,
               toolInput: approval.toolInput,
+              hookEvent: approval.hookEvent,
               timestamp: approval.timestamp,
             })
           }

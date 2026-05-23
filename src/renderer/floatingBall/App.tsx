@@ -14,6 +14,7 @@ interface ApprovalRequest {
   id: number
   tool: string
   toolInput: any
+  hookEvent?: string
   timestamp: number
 }
 
@@ -371,15 +372,10 @@ function getToolSummary(approval: ApprovalRequest): string {
   return typeof firstVal === 'string' ? firstVal.slice(0, 80) : ''
 }
 
-// 复杂审批判断：toolInput 中任意字符串 > 80 字符或包含换行
+// 复杂审批判断：PermissionRequest 类型可以用 Allow/Deny 处理；
+// 其他类型（如 Notification、多选确认等）需要回到主界面操作。
 function isComplexApproval(approval: ApprovalRequest): boolean {
-  const input = approval.toolInput
-  if (typeof input === 'string') return input.length > 80 || input.includes('\n')
-  if (!input || typeof input !== 'object') return false
-  for (const val of Object.values(input)) {
-    if (typeof val === 'string' && (val.length > 80 || val.includes('\n'))) return true
-  }
-  return false
+  return approval.hookEvent !== 'PermissionRequest'
 }
 
 function getWaterColor(status: 'normal' | 'warning' | 'critical'): string {
