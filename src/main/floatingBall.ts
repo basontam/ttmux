@@ -16,6 +16,15 @@ let flushBallPosition: (() => void) | null = null
  * 若靠当前 bounds 反推，重复调用就会让球逐步漂移。
  */
 let expandAnchor: { x: number; y: number } | null = null
+/**
+ * 用户主动隐藏的意图。
+ *
+ * pushBallEvent 会在收到 error/done 时把隐藏的球自动弹回（showInactive），
+ * 但用户刚刚明确隐藏过就不该被打扰 —— 否则表现为"隐藏了又自己冒出来，
+ * 根本藏不住"。所有隐藏入口（右键菜单 / 托盘 / IPC）都走 hideFloatingBall()
+ * 置位，显示入口清位。
+ */
+let userHiddenBall = false
 // 待处理审批队列：{ id, tool, toolInput, timestamp, socket }
 const pendingApprovals: Array<{ id: number; tool: string; toolInput: any; timestamp: number; socket: Socket; paneId?: number; wsName?: string }> = []
 let nextApprovalId = 1
@@ -53,14 +62,31 @@ export function pushBallEvent(evt: Omit<BallEvent, 'id' | 'timestamp'>): void {
   if (dupIdx !== -1) ballEvents.splice(dupIdx, 1)
   ballEvents.push(full)
   if (ballEvents.length > MAX_BALL_EVENTS) ballEvents.shift()
-  // 悬浮球被隐藏时收到消息 → 自动显示，否则提示等于石沉大海
-  try { if (!floatingBallWin.isVisible()) floatingBallWin.showInactive() } catch {}
+  // 悬浮球被隐藏时收到消息 → 自动显示，否则提示等于石沉大海。
+  // 但用户主动隐藏过（userHiddenBall）就尊重意图，不弹回。
+  try { if (!userHiddenBall && !floatingBallWin.isVisible()) floatingBallWin.showInactive() } catch {}
   try { floatingBallWin.webContents.send('ball:events', ballEvents.slice()) } catch {}
 }
 
 function broadcastBallEvents(): void {
   if (!floatingBallWin || floatingBallWin.isDestroyed()) return
   try { floatingBallWin.webContents.send('ball:events', ballEvents.slice()) } catch {}
+}
+
+/** 隐藏悬浮球（用户主动行为）。置 userHiddenBall，期间提示性事件不再自动弹回。 */
+export function hideFloatingBall(): void {
+  userHiddenBall = true
+  if (floatingBallWin && !floatingBallWin.isDestroyed()) {
+    try { floatingBallWin.hide() } catch {}
+  }
+}
+
+/** 显示悬浮球（用户主动行为），清除隐藏意图。showInactive 不抢当前焦点。 */
+export function showFloatingBall(): void {
+  userHiddenBall = false
+  if (floatingBallWin && !floatingBallWin.isDestroyed()) {
+    try { floatingBallWin.showInactive() } catch {}
+  }
 }
 
 export function createFloatingBall(getMainWindow: () => BrowserWindow | null) {
@@ -153,10 +179,9 @@ export function createFloatingBall(getMainWindow: () => BrowserWindow | null) {
     }
   })
 
-  // 隐藏悬浮球
+  // 隐藏悬浮球（渲染端右键菜单外的 IPC 入口，如设置面板）
   ipcMain.handle('floatingBall:hide', () => {
-    if (!floatingBallWin || floatingBallWin.isDestroyed()) return
-    floatingBallWin.hide()
+    hideFloatingBall()
   })
 
   // 窗口动态 resize：弹窗展开时扩大（向上+向左），关闭时缩回球体尺寸。
@@ -389,7 +414,7 @@ export function createFloatingBall(getMainWindow: () => BrowserWindow | null) {
       { type: 'separator' },
       {
         label: '隐藏悬浮球',
-        click: () => { floatingBallWin?.hide() },
+        click: () => hideFloatingBall(),
       },
     ]
     Menu.buildFromTemplate(template).popup({ window: floatingBallWin })

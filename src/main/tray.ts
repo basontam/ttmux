@@ -75,13 +75,15 @@ export function createTray(getMainWindow: () => BrowserWindow | null) {
           {
             label: '显示悬浮球',
             click: () => {
-              try { require('./floatingBall').getFloatingBallWindow()?.show() } catch {}
+              // 走统一入口以清除"用户隐藏"意图，否则提示事件仍不会自动弹回
+              try { require('./floatingBall').showFloatingBall() } catch {}
             },
           },
           {
             label: '隐藏悬浮球',
             click: () => {
-              try { require('./floatingBall').getFloatingBallWindow()?.hide() } catch {}
+              // 走统一入口以记录"用户隐藏"意图，否则下一条消息又把球弹回来
+              try { require('./floatingBall').hideFloatingBall() } catch {}
             },
           },
           { type: 'separator' },

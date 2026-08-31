@@ -239,9 +239,40 @@ export default function FloatingBallApp() {
     : ballEvents.length > 0 ? 'event'
     : null
 
+  // ─── 拖动保护 ───
+  //
+  // 根因（"球拖不动/一拖就弹回"的修复）：
+  // 鼠标移入球 300ms 后 hover 逻辑会展开会话面板 → resize(true) → setBounds。
+  // 而按住球拖动期间任何程序性 setBounds 都会被 Windows 视为窗口被外部改写，
+  // 直接终止系统的拖动会话 —— 拖到一半窗口突然扩大/移位，拖动被打断。
+  // 因此按住（含拖动）期间冻结一切窗口尺寸变更，松开后再补跑。
+  const [pointerDown, setPointerDown] = useState(false)
+  // ref 镜像（同步写）：handleMouseEnter 的 setTimeout 闭包里要读最新值，
+  // 不能依赖 useEffect 镜像（绘制后才生效，闭包里会读到旧值）
+  const pointerDownRef = useRef(false)
+  const setPointerDownState = (v: boolean) => {
+    pointerDownRef.current = v
+    setPointerDown(v)
+  }
+
+  // drag 区域的 pointerup 可能被系统拖动接管而不派发到元素，
+  // 用 window 级监听兜底，保证按住状态一定会被清除
+  useEffect(() => {
+    const up = () => setPointerDownState(false)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    return () => {
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+  }, [])
+
   useEffect(() => {
     const fb = (window as any).floatingBall
     if (!fb?.resize) return
+    // 按住/拖动期间冻结窗口尺寸（见上方"拖动保护"注释）。
+    // pointerDown 进入依赖：松开后 effect 自动重跑，补上此刻应有的面板状态。
+    if (pointerDown) return
     if (!panelKind) { fb.resize(false); return }
 
     // 各面板的实际占位（宽度含 8px 间距 + 球体）
@@ -255,7 +286,7 @@ export default function FloatingBallApp() {
       event: { w: 200 + 8 + ballPx, h: Math.max(ballPx, 72) },
     }
     fb.resize(true, sizes[panelKind])
-  }, [panelKind, pendingApprovals.length, activeSessions.length, settings.size])
+  }, [panelKind, pendingApprovals.length, activeSessions.length, settings.size, pointerDown])
 
   // ─── 弹窗自动隐藏（10秒无操作）───
   useEffect(() => {
@@ -301,6 +332,9 @@ export default function FloatingBallApp() {
   const handleMouseEnter = () => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current)
     hoverTimerRef.current = window.setTimeout(() => {
+      // 按住（拖动）中不展开 —— 面板展开会触发窗口 setBounds，
+      // 打断正在进行的拖动（见"拖动保护"注释）
+      if (pointerDownRef.current) return
       // 审批卡展开时不抢位置
       if (!showPopup && activeSessions.length > 0) setShowSessions(true)
     }, 300)
@@ -595,6 +629,7 @@ export default function FloatingBallApp() {
         onContextMenu={handleContextMenu}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
+        onPointerDown={() => setPointerDownState(true)}
         title={buildTooltip(activeState, waterLevel, ballState, settings)}
       >
         <svg ref={svgRef} width={ballSize} height={ballSize} viewBox="0 0 64 64" style={{ transition: 'transform 0.1s', position: 'relative', zIndex: 1 }}>
