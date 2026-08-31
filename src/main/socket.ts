@@ -90,23 +90,42 @@ function handleRequest(req: SocketRequest, socket: Socket, win: BrowserWindow | 
 
     case 'list_workspaces':
       // 通过 IPC 询问渲染进程
-      askRenderer(win, 'list_workspaces').then(result => respond(result))
+      askRenderer(win, 'list_workspaces').then(r => forward(respond, r))
       break
 
     case 'new_workspace':
-      askRenderer(win, 'new_workspace', req.params).then(result => respond(result))
+      askRenderer(win, 'new_workspace', req.params).then(r => forward(respond, r))
       break
 
     case 'split':
-      askRenderer(win, 'split', req.params).then(result => respond(result))
+      askRenderer(win, 'split', req.params).then(r => forward(respond, r))
       break
 
     case 'send_keys':
-      askRenderer(win, 'send_keys', req.params).then(result => respond(result))
+      askRenderer(win, 'send_keys', req.params).then(r => forward(respond, r))
+      break
+
+    // ServerSync 请求新增：创建或复用工作区并在 shell 就绪后执行命令。
+    // cmd 直接写入 PTY，不经按键模拟；就绪时机由渲染端监听 pty-ready 判断。
+    case 'run_workspace':
+      if (!req.params?.name) {
+        respond(undefined, { code: -32602, message: 'params.name is required' })
+        break
+      }
+      askRenderer(win, 'run_workspace', req.params, 20000).then(r => forward(respond, r))
+      break
+
+    // ServerSync 请求新增：按名字切换工作区并置顶窗口
+    case 'select_workspace':
+      if (!req.params?.name) {
+        respond(undefined, { code: -32602, message: 'params.name is required' })
+        break
+      }
+      askRenderer(win, 'select_workspace', req.params).then(r => forward(respond, r))
       break
 
     case 'open_browser':
-      askRenderer(win, 'open_browser', req.params).then(result => respond(result))
+      askRenderer(win, 'open_browser', req.params).then(r => forward(respond, r))
       break
 
     case 'notify':
@@ -118,7 +137,7 @@ function handleRequest(req: SocketRequest, socket: Socket, win: BrowserWindow | 
       break
 
     case 'capture':
-      askRenderer(win, 'capture', req.params).then(result => respond(result))
+      askRenderer(win, 'capture', req.params).then(r => forward(respond, r))
       break
 
     case 'info':
@@ -137,21 +156,48 @@ function handleRequest(req: SocketRequest, socket: Socket, win: BrowserWindow | 
   }
 }
 
-function askRenderer(win: BrowserWindow | null, action: string, params?: any): Promise<any> {
+/**
+ * 把渲染端的返回转成 JSON-RPC 响应。
+ *
+ * 渲染端约定：正常返回业务对象；失败时返回 `{ error: { code, message } }`。
+ * askRenderer 自身的失败（窗口未就绪 / 超时）也用同一形状表达，
+ * 这样调用方能区分「成功但无内容」和「调用失败」—— 改造前两者都是 null。
+ */
+function forward(respond: (result?: any, error?: any) => void, r: any) {
+  if (r && typeof r === 'object' && r.error) {
+    respond(undefined, r.error)
+  } else {
+    respond(r)
+  }
+}
+
+function askRenderer(
+  win: BrowserWindow | null,
+  action: string,
+  params?: any,
+  timeoutMs = 5000,
+): Promise<any> {
   return new Promise((resolve) => {
-    if (!win) {
-      resolve(null)
+    if (!win || win.isDestroyed()) {
+      // 改造前这里 resolve(null)，调用方会当成"成功但没数据"
+      resolve({ error: { code: -32001, message: 'renderer not ready' } })
       return
     }
     const id = nextRequestId++
     pendingRequests.set(id, resolve)
-    win.webContents.send('socket:request', { id, action, params })
+    try {
+      win.webContents.send('socket:request', { id, action, params })
+    } catch (e: any) {
+      pendingRequests.delete(id)
+      resolve({ error: { code: -32001, message: `send failed: ${e?.message || 'unknown'}` } })
+      return
+    }
     setTimeout(() => {
       if (pendingRequests.has(id)) {
         pendingRequests.delete(id)
-        resolve(null)
+        resolve({ error: { code: -32098, message: `renderer timeout after ${timeoutMs}ms` } })
       }
-    }, 5000)
+    }, timeoutMs)
   })
 }
 

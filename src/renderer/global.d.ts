@@ -17,6 +17,7 @@ declare global {
         minimize: () => void
         maximize: () => void
         close: () => void
+        focus?: () => Promise<void>
       }
       fs: {
         readDir: (path: string) => Promise<any[]>

@@ -43,6 +43,9 @@ contextBridge.exposeInMainWorld('ttmux', {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximize: () => ipcRenderer.invoke('window:maximize'),
     close: () => ipcRenderer.invoke('window:close'),
+    // Socket API 被外部调用（如 ServerSync 点"启动 Claude"）时需要把主窗带到前台，
+    // 否则用户看不到刚创建的工作区
+    focus: () => ipcRenderer.invoke('window:focus'),
   },
   fs: {
     readDir: (path: string) => ipcRenderer.invoke('fs:readDir', path),

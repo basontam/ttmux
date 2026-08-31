@@ -209,6 +209,9 @@ export default function App() {
   const readyPtysRef = useRef(new Map<number, number>()) // paneId → ptyId
   const workspacesRef = useRef(workspaces)
   useEffect(() => { workspacesRef.current = workspaces }, [workspaces])
+  // Socket API 的 handler 在闭包外读取当前活动工作区
+  const activeWorkspaceIdRef = useRef(activeWorkspaceId)
+  useEffect(() => { activeWorkspaceIdRef.current = activeWorkspaceId }, [activeWorkspaceId])
 
   // ─── V6-2：滚动缓冲定期落盘 + 退出前 flush ───
   // 让"关闭 ttmux 后重启，终端历史仍在"真正成立（此前只存了 cwd 与布局）。
@@ -716,6 +719,247 @@ export default function App() {
     try { (window as any).ttmux?.recent?.add?.(folder) } catch {}
   }, [activeWorkspaceId, workspaces, panes, defaultAgent, activeWorkspace])
 
+  // ─── Socket API 请求处理（外部 CLI / ServerSync 等通过命名管道调用）───
+  //
+  // 重要：改造前 preload 暴露了 ttmux.socket.onRequest、global.d.ts 也有类型声明，
+  // 但**渲染端从未订阅** —— 除 ping/info（主进程直接答）外，其余 7 个方法
+  // 全部会在 askRenderer 的 5 秒超时后返回 null。整套 socket API 是死的。
+  // 这里补上唯一的订阅方。
+  useEffect(() => {
+    const sock: any = (window as any).ttmux?.socket
+    if (!sock?.onRequest) return
+
+    /** 等指定 pane 的 PTY 就绪后再执行 —— 这正是外部调用方无法自行判断的信息 */
+    const runWhenPtyReady = (paneId: number, cmd: string, timeoutMs = 10000): Promise<boolean> => {
+      return new Promise((resolve) => {
+        // 已就绪则直接写入。用 readyPtysRef 而非 panesRef：
+        // 前者由 pty-ready 事件同步写入，后者依赖 React 渲染完成，
+        // 而这里刚 setWorkspaces/setPanes、状态尚未提交。
+        const readyPty = readyPtysRef.current.get(paneId)
+        if (readyPty != null) {
+          try { window.ttmux.pty.write(readyPty, `${cmd}\r`) } catch {}
+          resolve(true)
+          return
+        }
+        let done = false
+        const onReady = (e: Event) => {
+          const detail = (e as CustomEvent).detail
+          if (detail?.paneId !== paneId) return
+          done = true
+          window.removeEventListener('ttmux:pty-ready', onReady)
+          clearTimeout(timer)
+          // 略等一下让 shell 打完首个提示符，否则命令会与 banner 混在一起
+          setTimeout(() => {
+            try { window.ttmux.pty.write(detail.ptyId, `${cmd}\r`) } catch {}
+            resolve(true)
+          }, 250)
+        }
+        window.addEventListener('ttmux:pty-ready', onReady)
+        const timer = setTimeout(() => {
+          if (done) return
+          window.removeEventListener('ttmux:pty-ready', onReady)
+          resolve(false)
+        }, timeoutMs)
+      })
+    }
+
+    /** 把主窗带到前台（外部调用方通常期望"点一下就看到"）*/
+    const revealMain = () => {
+      try { (window as any).ttmux?.window?.focus?.() } catch {}
+    }
+
+    const off = sock.onRequest(async (req: { id: number; action: string; params: any }) => {
+      const { id, action, params } = req
+      const reply = (result: any) => { try { sock.respond(id, result) } catch {} }
+
+      try {
+        switch (action) {
+          case 'list_workspaces': {
+            reply({
+              workspaces: workspacesRef.current.map(w => ({
+                workspaceId: `w-${w.id}`,
+                name: w.name,
+                cwd: w.cwd || '',
+                paneCount: collectLeafPaneIds(w.splits).length,
+                active: w.id === activeWorkspaceIdRef.current,
+              })),
+            })
+            break
+          }
+
+          case 'new_workspace': {
+            const name = (params?.name || '').trim() || `Workspace ${workspacesRef.current.length + 1}`
+            const ws = createWorkspace(name)
+            ws.cwd = params?.cwd || ''
+            const pane: PaneInfo = {
+              id: ws.activePaneId, ptyId: null, title: 'PowerShell',
+              cwd: params?.cwd || '', type: 'terminal',
+              bufferKey: makeBufferKey(ws.uuid, 0),
+            }
+            setPanes(prev => new Map(prev).set(pane.id, pane))
+            setWorkspaces(prev => [...prev, ws])
+            setActiveWorkspaceId(ws.id)
+            reply({ workspaceId: `w-${ws.id}`, paneId: `p-${ws.activePaneId}`, name: ws.name })
+            break
+          }
+
+          // ServerSync 请求新增：创建或复用工作区，并在 shell 就绪后执行命令。
+          // 相比 new_workspace + 盲等 + send_keys 的组合，这里的关键价值是
+          // "等 PTY 真的就绪再写入"，不再依赖固定延迟。
+          case 'run_workspace': {
+            const name = (params?.name || '').trim()
+            if (!name) {
+              reply({ error: { code: -32602, message: 'params.name is required' } })
+              break
+            }
+            const cmd: string = params?.cmd || ''
+            const cwd: string = params?.cwd || ''
+            const reuse: boolean = params?.reuse === true
+
+            const existing = reuse
+              ? workspacesRef.current.find(w => w.name === name)
+              : undefined
+
+            if (existing) {
+              setActiveWorkspaceId(existing.id)
+              revealMain()
+              const targetPane = existing.activePaneId
+              let delivered = true
+              if (cmd) delivered = await runWhenPtyReady(targetPane, cmd)
+              reply({
+                workspaceId: `w-${existing.id}`,
+                paneId: `p-${targetPane}`,
+                created: false,
+                ...(cmd && !delivered ? { warning: 'pty not ready within timeout; command not sent' } : {}),
+              })
+              break
+            }
+
+            if (workspacesRef.current.length >= MAX_WORKSPACES) {
+              reply({ error: { code: -32002, message: `workspace limit reached (${MAX_WORKSPACES})` } })
+              break
+            }
+
+            const ws = createWorkspace(name)
+            ws.cwd = cwd
+            const pane: PaneInfo = {
+              id: ws.activePaneId, ptyId: null, title: 'PowerShell',
+              cwd, type: 'terminal', bufferKey: makeBufferKey(ws.uuid, 0),
+            }
+            setPanes(prev => new Map(prev).set(pane.id, pane))
+            setWorkspaces(prev => [...prev, ws])
+            setActiveWorkspaceId(ws.id)
+            revealMain()
+
+            let delivered = true
+            if (cmd) delivered = await runWhenPtyReady(ws.activePaneId, cmd)
+            reply({
+              workspaceId: `w-${ws.id}`,
+              paneId: `p-${ws.activePaneId}`,
+              created: true,
+              ...(cmd && !delivered ? { warning: 'pty not ready within timeout; command not sent' } : {}),
+            })
+            break
+          }
+
+          // ServerSync 请求新增：按名字切到已存在的工作区并置顶窗口
+          case 'select_workspace': {
+            const name = (params?.name || '').trim()
+            if (!name) {
+              reply({ error: { code: -32602, message: 'params.name is required' } })
+              break
+            }
+            const ws = workspacesRef.current.find(w => w.name === name)
+            if (!ws) {
+              reply({ error: { code: -32003, message: `workspace not found: ${name}` } })
+              break
+            }
+            setActiveWorkspaceId(ws.id)
+            revealMain()
+            reply({ workspaceId: `w-${ws.id}`, activated: true })
+            break
+          }
+
+          case 'send_keys': {
+            const keys: string = params?.keys ?? ''
+            if (!keys) {
+              reply({ error: { code: -32602, message: 'params.keys is required' } })
+              break
+            }
+            // 支持可选定向：workspaceId / paneId 缺省时沿用"发到当前 active pane"
+            let targetPaneId: number | null = null
+            if (params?.paneId != null) {
+              const n = parseInt(String(params.paneId).replace(/^p-/, ''), 10)
+              if (!Number.isNaN(n)) targetPaneId = n
+            } else if (params?.workspaceId != null) {
+              const wid = parseInt(String(params.workspaceId).replace(/^w-/, ''), 10)
+              const ws = workspacesRef.current.find(w => w.id === wid)
+              if (!ws) {
+                reply({ error: { code: -32003, message: `workspace not found: ${params.workspaceId}` } })
+                break
+              }
+              targetPaneId = ws.activePaneId
+            } else {
+              const ws = workspacesRef.current.find(w => w.id === activeWorkspaceIdRef.current)
+                || workspacesRef.current[0]
+              targetPaneId = ws?.activePaneId ?? null
+            }
+            const info = targetPaneId != null ? panesRef.current.get(targetPaneId) : undefined
+            // readyPtysRef 由 pty-ready 事件同步写入，比 panes 状态更及时
+            const ptyId = (targetPaneId != null ? readyPtysRef.current.get(targetPaneId) : undefined)
+              ?? info?.ptyId ?? null
+            if (ptyId == null) {
+              reply({ error: { code: -32004, message: 'target pane has no live pty' } })
+              break
+            }
+            try { window.ttmux.pty.write(ptyId, keys) } catch {}
+            reply({ ok: true, paneId: `p-${targetPaneId}` })
+            break
+          }
+
+          case 'split': {
+            const dir = params?.direction === 'vertical' ? 'vertical' : 'horizontal'
+            splitPane(dir)
+            reply({ ok: true })
+            break
+          }
+
+          case 'open_browser': {
+            const url: string = params?.url || ''
+            if (!url) {
+              reply({ error: { code: -32602, message: 'params.url is required' } })
+              break
+            }
+            const ws = workspacesRef.current.find(w => w.id === activeWorkspaceIdRef.current)
+            if (ws) openBrowserPane(ws.activePaneId, url)
+            reply({ ok: true })
+            break
+          }
+
+          case 'capture': {
+            // 返回目标 pane 的当前终端内容（用于外部读取输出）
+            const wsId = activeWorkspaceIdRef.current
+            const ws = workspacesRef.current.find(w => w.id === wsId)
+            const paneId = params?.paneId != null
+              ? parseInt(String(params.paneId).replace(/^p-/, ''), 10)
+              : ws?.activePaneId
+            const table = (window as any).__ttmuxBuffers as Map<number, () => string> | undefined
+            const getter = paneId != null ? table?.get(paneId) : undefined
+            reply({ paneId: `p-${paneId}`, content: getter ? getter() : '' })
+            break
+          }
+
+          default:
+            reply({ error: { code: -32601, message: `Unknown action: ${action}` } })
+        }
+      } catch (e: any) {
+        reply({ error: { code: -32000, message: e?.message || 'internal error' } })
+      }
+    })
+
+    return () => { try { off?.() } catch {} }
+  }, [splitPane, openBrowserPane])
+
   // ─── 监听应用菜单事件（来自主进程 File/Edit/View 菜单）───
   useEffect(() => {
     const menu: any = (window as any).ttmux?.menu
@@ -983,6 +1227,13 @@ function createWorkspace(name: string, uuid?: string): Workspace {
   const paneId = nextPaneId++
   return { id, uuid: uuid || crypto.randomUUID(), name, splits: { type: 'leaf', paneId }, activePaneId: paneId, unread: false }
 }
+
+/**
+ * 工作区数量上限。
+ * 每个工作区至少一个 PTY（node-pty 各占一个 conhost 进程），无节制创建会拖垮机器。
+ * 外部 Socket API 可被脚本高频调用，必须有这道闸。
+ */
+const MAX_WORKSPACES = 32
 
 function collectLeafPaneIds(node: SplitNode): number[] {
   if (node.type === 'leaf') return [node.paneId]

@@ -301,6 +301,23 @@ ipcMain.handle('window:maximize', () => {
 ipcMain.handle('window:close', () => {
   BrowserWindow.getFocusedWindow()?.close()
 })
+// Socket API 被外部程序调用后把主窗带到前台。
+// 用与托盘一致的 setAlwaysOnTop 序列 —— Windows 会阻止后台进程直接抢焦点，
+// 单纯 show + focus 往往只让任务栏闪烁。
+ipcMain.handle('window:focus', () => {
+  const win = getMainWindowSafe()
+  if (!win || win.isDestroyed()) return
+  try {
+    if (win.isMinimized()) win.restore()
+    win.setAlwaysOnTop(true)
+    win.show()
+    win.focus()
+    win.setAlwaysOnTop(false)
+    win.moveTop()
+  } catch (e: any) {
+    console.warn('[Window] focus failed:', e?.message)
+  }
+})
 
 // ─── 通知 ───
 
