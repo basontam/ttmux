@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react'
+import { useBallStateMachine, type BallEventLike } from './useBallStateMachine'
 
 interface ClaudeState {
   sessionId?: string | null
@@ -8,6 +9,8 @@ interface ClaudeState {
   contextLimit: number
   hookUsedPercentage?: number | null
   currentTool?: string | null
+  outputTokens?: number
+  todos?: { content: string; status: string }[]
 }
 
 interface ApprovalRequest {
@@ -16,6 +19,16 @@ interface ApprovalRequest {
   toolInput: any
   hookEvent?: string
   timestamp: number
+  silent?: boolean
+}
+
+interface BallSettings {
+  doNotDisturb: boolean
+  dndStart?: string
+  dndEnd?: string
+  clickThrough: boolean
+  size: 64 | 96 | 128
+  dndActiveNow: boolean
 }
 
 export default function FloatingBallApp() {
@@ -23,6 +36,18 @@ export default function FloatingBallApp() {
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([])
   const [showPopup, setShowPopup] = useState(false)
   const [customInput, setCustomInput] = useState('')
+  // B1：非审批事件（error / done）
+  const [ballEvents, setBallEvents] = useState<BallEventLike[]>([])
+  // B1：多审批时用户当前查看的是第几条
+  const [approvalIndex, setApprovalIndex] = useState(0)
+  // B4：设置
+  const [settings, setSettings] = useState<BallSettings>({
+    doNotDisturb: false, clickThrough: false, size: 64, dndActiveNow: false,
+  })
+  // B5：hover 迷你会话面板
+  const [showSessions, setShowSessions] = useState(false)
+  const hoverTimerRef = useRef<number | null>(null)
+
   const sloshVelocity = useRef(0)
   const sloshAngle = useRef(0)
 
@@ -31,6 +56,7 @@ export default function FloatingBallApp() {
   const glowRef = useRef<SVGCircleElement>(null)
   const crabRef = useRef<SVGGElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
+  const ballWrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const fb = (window as any).floatingBall
@@ -40,8 +66,11 @@ export default function FloatingBallApp() {
     })
     fb?.onApprovalNew((approval: ApprovalRequest) => {
       setPendingApprovals(prev => [...prev, approval])
-      setShowPopup(true)
-      ;(window as any).floatingBall?.resize(true)
+      // B4：免打扰生效时只涨角标，不自动弹卡
+      if (!approval.silent) {
+        setApprovalIndex(0)
+        setShowPopup(true)
+      }
     })
     fb?.onApprovalCount((count: number) => {
       setPendingApprovals(prev => {
@@ -49,12 +78,26 @@ export default function FloatingBallApp() {
         if (count < prev.length) return prev.slice(-count)
         return prev
       })
-      if (count === 0) {
-        setShowPopup(false)
-        ;(window as any).floatingBall?.resize(false)
-      }
+      if (count === 0) setShowPopup(false)
     })
+    // B1：事件队列
+    fb?.onBallEvents((evts: BallEventLike[]) => setBallEvents(evts || []))
+    // B4：设置
+    fb?.getSettings?.().then((s: BallSettings) => { if (s) setSettings(s) }).catch(() => {})
+    fb?.onSettings?.((s: BallSettings) => { if (s) setSettings(s) })
   }, [])
+
+  // 多审批时索引越界保护（其他会话被外部清空的情况）
+  useEffect(() => {
+    if (approvalIndex >= pendingApprovals.length) setApprovalIndex(0)
+  }, [pendingApprovals.length, approvalIndex])
+
+  // B2：状态机 —— 输入全部来自已有数据
+  const { state: ballState, intensity } = useBallStateMachine({
+    states,
+    approvalCount: pendingApprovals.length,
+    events: ballEvents,
+  })
 
   // 优先取正在工作的 session，否则取上下文占比最高的
   const activeSessions = Object.values(states).filter(s => s.sessionId)
@@ -79,15 +122,21 @@ export default function FloatingBallApp() {
   if (ctxRatio > 0.7) waterStatus = 'warning'
   if (ctxRatio > 0.9) waterStatus = 'critical'
 
-  let glowStatus: 'idle' | 'working' | 'approval' = 'idle'
-  if (activeState?.isWorking || activeState?.currentTool) glowStatus = 'working'
-  if (pendingApprovals.length > 0) glowStatus = 'approval'
+  // B2：光环状态由状态机决定（替代原先只看 isWorking/审批数的两分法）
+  const glowStatus: BallGlow =
+    ballState === 'waiting' ? 'approval'
+    : ballState === 'alert' ? 'alert'
+    : ballState === 'celebrate' ? 'celebrate'
+    : ballState === 'working' ? 'working'
+    : 'idle'
 
   const waterLevel = Math.max(0, Math.min(100, ctxRatio * 100))
   const statusRef = useRef(glowStatus)
   const waterLevelRef = useRef(waterLevel)
+  const intensityRef = useRef(intensity)
   statusRef.current = glowStatus
   waterLevelRef.current = waterLevel
+  intensityRef.current = intensity
 
   // ─── 60fps 动画循环 ───
   useEffect(() => {
@@ -114,10 +163,14 @@ export default function FloatingBallApp() {
       const correctedRatio = Math.pow(ratio, 1.35)
       const baseY = 64 - correctedRatio * 56 - 4
       const t = now / 1000
+      // B2：working 时波速与幅度随 intensity（输出 token 速率）提升 —— 让"忙"看得见
+      const inten = intensityRef.current
+      const speed = curStatus === 'working' ? 1 + inten * 2 : 1
+      const amp = curStatus === 'working' ? 1 + inten * 1.2 : 1
       const tilt = sloshAngle.current * 4.5
-      const w1 = Math.sin(t * 2.5) * 1.0
-      const w2 = Math.sin(t * 4.2 + 1.3) * 0.5
-      const w3 = Math.sin(t * 6.8 + 2.7) * 0.3
+      const w1 = Math.sin(t * 2.5 * speed) * 1.0 * amp
+      const w2 = Math.sin(t * 4.2 * speed + 1.3) * 0.5 * amp
+      const w3 = Math.sin(t * 6.8 * speed + 2.7) * 0.3 * amp
       const curvature = sloshAngle.current * 2.5
       const y0 = baseY + tilt + w1 + w3
       const y1 = baseY + tilt * 0.3 - curvature + w2
@@ -126,8 +179,8 @@ export default function FloatingBallApp() {
       const y4 = baseY - tilt + w1 - w3
       const path1 = `M0,${y0} C12,${y1} 24,${y2} 32,${y2} C40,${y2} 52,${y3} 64,${y4} L64,64 L0,64 Z`
 
-      const w1b = Math.sin(t * 2.5 + 0.8) * 0.8
-      const w2b = Math.sin(t * 4.2 + 2.5) * 0.4
+      const w1b = Math.sin(t * 2.5 * speed + 0.8) * 0.8 * amp
+      const w2b = Math.sin(t * 4.2 * speed + 2.5) * 0.4 * amp
       const y0b = baseY + tilt * 0.7 + w1b + 1.5
       const y2b = baseY - curvature * 0.3 + w1b + w2b + 1.5
       const y4b = baseY - tilt * 0.7 + w1b + 1.5
@@ -137,13 +190,31 @@ export default function FloatingBallApp() {
       if (wave2Ref.current) wave2Ref.current.setAttribute('d', path2)
 
       if (curStatus !== 'idle') {
-        const periods: Record<string, number> = { working: 1.5, approval: 0.3 }
+        // B2：各状态的呼吸/闪烁节奏
+        const periods: Record<string, number> = {
+          working: Math.max(0.5, 1.5 - inten * 0.9),   // 越忙闪越快
+          approval: 0.3,
+          alert: 0.25,
+          celebrate: 0.5,
+        }
         const period = periods[curStatus] || 1.2
         const breath = (Math.sin(t / period * Math.PI * 2) + 1) / 2
         const opacity = 0.25 + breath * 0.75
         if (glowRef.current) { glowRef.current.style.opacity = String(opacity); glowRef.current.style.display = '' }
         if (crabRef.current) crabRef.current.style.opacity = String(0.4 + breath * 0.6)
-        if (svgRef.current) svgRef.current.style.transform = `scale(${1 + breath * 0.03})`
+        if (svgRef.current) {
+          if (curStatus === 'alert') {
+            // alert：左右抖动，比缩放更抓眼
+            const shake = Math.sin(t * 26) * 3
+            svgRef.current.style.transform = `translateX(${shake}px)`
+          } else if (curStatus === 'celebrate') {
+            // celebrate：轻微上跳
+            const hop = Math.abs(Math.sin(t * 5)) * 5
+            svgRef.current.style.transform = `translateY(${-hop}px) scale(${1 + breath * 0.05})`
+          } else {
+            svgRef.current.style.transform = `scale(${1 + breath * 0.03})`
+          }
+        }
       } else {
         if (glowRef.current) glowRef.current.style.display = 'none'
         if (crabRef.current) crabRef.current.style.opacity = '0.85'
@@ -156,20 +227,60 @@ export default function FloatingBallApp() {
     return () => cancelAnimationFrame(animId)
   }, [])
 
+  // ─── 窗口尺寸统一管理 ───
+  //
+  // 原实现在 7 处零散调用 resize(true/false)，结果事件气泡（error/done）
+  // 那条路径**根本没人调 resize** —— 气泡渲染在球左侧，而窗口还是 64x64，
+  // 于是消息提示直接被窗口边界裁掉，桌宠等于哑的。
+  // 现在改成：由"当前该显示哪个面板"单一推导目标尺寸，避免再漏。
+  const panelKind: 'approval' | 'sessions' | 'event' | null =
+    showPopup && pendingApprovals.length > 0 ? 'approval'
+    : showSessions && activeSessions.length > 0 ? 'sessions'
+    : ballEvents.length > 0 ? 'event'
+    : null
+
+  useEffect(() => {
+    const fb = (window as any).floatingBall
+    if (!fb?.resize) return
+    if (!panelKind) { fb.resize(false); return }
+
+    // 各面板的实际占位（宽度含 8px 间距 + 球体）
+    const ballPx = settings.size || 64
+    const sizes: Record<string, { w: number; h: number }> = {
+      // 审批卡：多会话切换条会多占一行
+      approval: { w: 260 + 8 + ballPx, h: Math.max(ballPx, pendingApprovals.length > 1 ? 190 : 160) },
+      // 会话面板：按会话数估算，最多 4 条
+      sessions: { w: 260 + 8 + ballPx, h: Math.max(ballPx, 40 + Math.min(activeSessions.length, 4) * 54) },
+      // 事件气泡：单条消息，矮
+      event: { w: 200 + 8 + ballPx, h: Math.max(ballPx, 72) },
+    }
+    fb.resize(true, sizes[panelKind])
+  }, [panelKind, pendingApprovals.length, activeSessions.length, settings.size])
+
   // ─── 弹窗自动隐藏（10秒无操作）───
   useEffect(() => {
     if (!showPopup || pendingApprovals.length === 0) return
-    const timer = setTimeout(() => {
-      setShowPopup(false)
-      ;(window as any).floatingBall?.resize(false)
-    }, 10000)
+    const timer = setTimeout(() => setShowPopup(false), 10000)
     return () => clearTimeout(timer)
   }, [showPopup, pendingApprovals])
+
+  // ─── 事件气泡自动消失（12 秒后自行清掉，避免一直挡着）───
+  useEffect(() => {
+    if (ballEvents.length === 0) return
+    const timer = setTimeout(() => {
+      ;(window as any).floatingBall?.clearEvents?.()
+    }, 12000)
+    return () => clearTimeout(timer)
+  }, [ballEvents])
 
   const handleClick = () => {
     if (pendingApprovals.length > 0) {
       setShowPopup(true)
-      ;(window as any).floatingBall?.resize(true)
+    } else if (ballEvents.length > 0) {
+      // B1：有 error/done 事件时，单击跳到对应 pane 并清事件
+      const latest = ballEvents[ballEvents.length - 1]
+      ;(window as any).floatingBall?.focusPane?.(latest.paneId)
+      ;(window as any).floatingBall?.clearEvents?.()
     } else {
       ;(window as any).floatingBall?.focusMain()
     }
@@ -178,69 +289,230 @@ export default function FloatingBallApp() {
   const handleBadgeClick = (e: React.MouseEvent) => {
     e.stopPropagation()
     setShowPopup(true)
-    ;(window as any).floatingBall?.resize(true)
   }
 
-  const handleApprove = useCallback(() => {
-    const current = pendingApprovals[0]
-    if (!current) return
-    ;(window as any).floatingBall?.respondApproval(current.id, 'allow')
-    setPendingApprovals(prev => prev.slice(1))
-    if (pendingApprovals.length <= 1) { setShowPopup(false); (window as any).floatingBall?.resize(false) }
-  }, [pendingApprovals])
+  // B4：右键菜单
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault()
+    ;(window as any).floatingBall?.showMenu?.()
+  }
 
-  const handleAlwaysAllow = useCallback(() => {
-    const current = pendingApprovals[0]
-    if (!current) return
-    ;(window as any).floatingBall?.respondApproval(current.id, 'always_allow')
-    setPendingApprovals(prev => prev.slice(1))
-    if (pendingApprovals.length <= 1) { setShowPopup(false); (window as any).floatingBall?.resize(false) }
-  }, [pendingApprovals])
+  // B5：hover 300ms 后展开迷你会话面板
+  const handleMouseEnter = () => {
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current)
+    hoverTimerRef.current = window.setTimeout(() => {
+      // 审批卡展开时不抢位置
+      if (!showPopup && activeSessions.length > 0) setShowSessions(true)
+    }, 300)
+  }
 
-  const handleDeny = useCallback(() => {
-    const current = pendingApprovals[0]
-    if (!current) return
-    ;(window as any).floatingBall?.respondApproval(current.id, 'deny')
-    setPendingApprovals(prev => prev.slice(1))
-    setCustomInput('')
-    if (pendingApprovals.length <= 1) { setShowPopup(false); (window as any).floatingBall?.resize(false) }
-  }, [pendingApprovals])
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current) { window.clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null }
+    if (showSessions) setShowSessions(false)
+  }
+
+  // B1：审批操作统一走当前查看的那一条（支持多会话切换）
+  const currentApproval = pendingApprovals[approvalIndex] || pendingApprovals[0]
+
+  const consumeApproval = useCallback((id: number) => {
+    setPendingApprovals(prev => {
+      const next = prev.filter(a => a.id !== id)
+      if (next.length === 0) setShowPopup(false)
+      return next
+    })
+    setApprovalIndex(0)
+  }, [])
+
+  const respond = useCallback((response: string) => {
+    const cur = pendingApprovals[approvalIndex] || pendingApprovals[0]
+    if (!cur) return
+    ;(window as any).floatingBall?.respondApproval(cur.id, response)
+    consumeApproval(cur.id)
+  }, [pendingApprovals, approvalIndex, consumeApproval])
+
+  const handleApprove = useCallback(() => respond('allow'), [respond])
+  const handleAlwaysAllow = useCallback(() => respond('always_allow'), [respond])
+  const handleDeny = useCallback(() => { respond('deny'); setCustomInput('') }, [respond])
 
   const handleCustomSend = useCallback(() => {
     if (!customInput.trim()) return
-    const current = pendingApprovals[0]
-    if (!current) return
-    ;(window as any).floatingBall?.respondApproval(current.id, customInput.trim())
-    setPendingApprovals(prev => prev.slice(1))
+    respond(customInput.trim())
     setCustomInput('')
-    if (pendingApprovals.length <= 1) { setShowPopup(false); (window as any).floatingBall?.resize(false) }
-  }, [pendingApprovals, customInput])
+  }, [customInput, respond])
 
+  // 保留原有的复杂审批降级路径（hook 回退到终端原生 UI）
   const handleDismissToMain = useCallback(() => {
-    const current = pendingApprovals[0]
-    if (!current) return
-    ;(window as any).floatingBall?.dismissToMain(current.id)
-    setPendingApprovals(prev => prev.slice(1))
-    if (pendingApprovals.length <= 1) { setShowPopup(false); (window as any).floatingBall?.resize(false) }
-  }, [pendingApprovals])
+    const cur = pendingApprovals[approvalIndex] || pendingApprovals[0]
+    if (!cur) return
+    ;(window as any).floatingBall?.dismissToMain(cur.id)
+    consumeApproval(cur.id)
+  }, [pendingApprovals, approvalIndex, consumeApproval])
 
   const waterColor = getWaterColor(waterStatus)
   const glowColor = getGlowColor(glowStatus)
-  const badgeCount = pendingApprovals.length
-  const currentApproval = pendingApprovals[0]
+  // B1：角标计数 = 审批 + 其他事件，审批优先体现
+  const badgeCount = pendingApprovals.length || ballEvents.length
+  const badgeIsApproval = pendingApprovals.length > 0
+  const ballSize = settings.size || 64
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center' }}>
+      {/* ── B5：hover 迷你会话面板（球左侧，审批卡未展开时才显示）── */}
+      {panelKind === 'sessions' && (
+        <div
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+          style={{
+            width: 260, marginRight: 8, background: PANEL_BG,
+            borderRadius: 14, padding: '8px 10px',
+            boxShadow: '0 4px 16px rgba(0,0,0,0.5)',
+            ['WebkitAppRegion' as any]: 'no-drag',
+          }}
+        >
+          <div style={{ color: TEXT_DIM, fontSize: 10, marginBottom: 6 }}>
+            {activeSessions.length} 个会话
+          </div>
+          {Object.entries(states)
+            .filter(([, s]) => s.sessionId)
+            .slice(0, 4)
+            .map(([paneId, s]) => {
+              const r = s.hookUsedPercentage != null
+                ? s.hookUsedPercentage / 100
+                : s.contextLimit > 0 ? s.contextTokens / s.contextLimit : 0
+              const pct = Math.round(Math.max(0, Math.min(1, r)) * 100)
+              const busy = !!(s.isWorking || s.currentTool)
+              const todos = s.todos || []
+              const doneCount = todos.filter(t => t.status === 'completed').length
+              return (
+                <div
+                  key={paneId}
+                  onClick={() => (window as any).floatingBall?.focusPane?.(Number(paneId))}
+                  style={{
+                    display: 'flex', flexDirection: 'column', gap: 3,
+                    padding: '5px 6px', borderRadius: 8, cursor: 'pointer',
+                    background: 'rgba(255,255,255,0.04)', marginBottom: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{
+                      width: 6, height: 6, borderRadius: 3, flexShrink: 0,
+                      background: busy ? '#d97756' : 'rgba(255,255,255,0.25)',
+                    }} />
+                    <span style={{ color: TEXT_MAIN, fontSize: 10, fontFamily: 'monospace', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {s.model || `pane ${paneId}`}
+                    </span>
+                    <span style={{ color: TEXT_DIM, fontSize: 10 }}>{pct}%</span>
+                  </div>
+                  {/* 迷你水位条 */}
+                  <div style={{ height: 3, borderRadius: 2, background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                    <div style={{
+                      width: `${pct}%`, height: '100%',
+                      background: pct > 90 ? '#ef4444' : pct > 70 ? '#eab308' : '#10b981',
+                    }} />
+                  </div>
+                  <span style={{ color: TEXT_DIM, fontSize: 9, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {s.currentTool
+                      ? `⚙ ${s.currentTool}`
+                      : todos.length > 0
+                        ? `${doneCount}/${todos.length} todos`
+                        : '空闲'}
+                  </span>
+                </div>
+              )
+            })}
+        </div>
+      )}
+
+      {/* ── B1：事件气泡（error / done，无审批时显示）── */}
+      {panelKind === 'event' && (() => {
+        const latest = ballEvents[ballEvents.length - 1]
+        const isErr = latest.type === 'error'
+        const extra = ballEvents.length - 1
+        return (
+          <div
+            onClick={() => {
+              ;(window as any).floatingBall?.focusPane?.(latest.paneId)
+              ;(window as any).floatingBall?.clearEvents?.()
+            }}
+            title="点击跳到该会话"
+            style={{
+              width: 200, marginRight: 8, background: PANEL_BG,
+              borderRadius: 12, padding: '7px 10px', cursor: 'pointer',
+              boxShadow: '0 2px 12px rgba(0,0,0,0.55)',
+              // 左侧色条：一眼区分成功/失败，不必读文字
+              borderLeft: `3px solid ${isErr ? '#ef4444' : '#10b981'}`,
+              ['WebkitAppRegion' as any]: 'no-drag',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ fontSize: 11, lineHeight: 1 }}>{isErr ? '⚠' : '✓'}</span>
+              <span style={{
+                color: isErr ? '#ff6b6b' : '#34d399',
+                fontSize: 10, fontWeight: 600, flex: 1,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}>
+                {latest.title}
+              </span>
+              {/* 还有其他未读事件时给个计数，避免用户以为只发生了一件事 */}
+              {extra > 0 && (
+                <span style={{
+                  color: TEXT_DIM, fontSize: 9, background: 'rgba(255,255,255,0.1)',
+                  borderRadius: 8, padding: '1px 5px', flexShrink: 0,
+                }}>+{extra}</span>
+              )}
+              <span
+                onClick={(e) => { e.stopPropagation(); (window as any).floatingBall?.clearEvents?.() }}
+                style={{ color: TEXT_DIM, fontSize: 12, lineHeight: 1, padding: '0 2px', flexShrink: 0 }}
+                title="忽略"
+              >×</span>
+            </div>
+            {latest.detail && (
+              <div style={{
+                color: TEXT_DIM, fontSize: 9, marginTop: 3,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}>
+                {latest.detail}
+              </div>
+            )}
+          </div>
+        )
+      })()}
+
       {/* ── 审批面板（球左侧）── */}
-      {showPopup && currentApproval && (
+      {panelKind === 'approval' && currentApproval && (
         <div style={{
           width: 260,
           marginRight: 8,
-          background: '#000',
+          background: PANEL_BG,
           borderRadius: 16,
           padding: '10px 12px',
           boxShadow: '0 4px 16px rgba(0,0,0,0.7)',
+          ['WebkitAppRegion' as any]: 'no-drag',
         }}>
+          {/* B1：多个审批时的会话切换条 —— 不用回主窗就能逐个处理 */}
+          {pendingApprovals.length > 1 && (
+            <div style={{ display: 'flex', gap: 4, marginBottom: 8, flexWrap: 'wrap' }}>
+              {pendingApprovals.map((a, i) => (
+                <button
+                  key={a.id}
+                  onClick={() => setApprovalIndex(i)}
+                  style={{
+                    padding: '2px 7px', borderRadius: 10, border: 'none', cursor: 'pointer',
+                    background: i === approvalIndex ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.12)',
+                    color: i === approvalIndex ? '#000' : 'rgba(255,255,255,0.7)',
+                    fontSize: 9, fontWeight: 600,
+                  }}
+                  title={a.tool}
+                >
+                  {i + 1}
+                </button>
+              ))}
+              <span style={{ color: TEXT_DIM, fontSize: 9, alignSelf: 'center', marginLeft: 2 }}>
+                {approvalIndex + 1}/{pendingApprovals.length}
+              </span>
+            </div>
+          )}
+
           {/* 工具名 + 命令摘要 */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
             <span style={{ color: '#d4915c', fontSize: 11, fontFamily: 'monospace', fontWeight: 500 }}>
@@ -312,11 +584,20 @@ export default function FloatingBallApp() {
 
       {/* ── 悬浮球 ── */}
       <div
-        style={{ width: 64, height: 64, cursor: 'pointer', userSelect: 'none', position: 'relative', ['WebkitAppRegion' as any]: 'drag' }}
+        ref={ballWrapRef}
+        style={{
+          width: ballSize, height: ballSize, cursor: 'pointer', userSelect: 'none',
+          position: 'relative', ['WebkitAppRegion' as any]: 'drag',
+          // B4：穿透模式下加虚线描边，提示当前点不到球（否则用户会以为坏了）
+          ...(settings.clickThrough ? { outline: '1px dashed rgba(255,255,255,0.35)', outlineOffset: -2, borderRadius: '50%' } : {}),
+        }}
         onClick={handleClick}
-        title={activeState ? `${waterLevel.toFixed(0)}% context` : 'No session'}
+        onContextMenu={handleContextMenu}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+        title={buildTooltip(activeState, waterLevel, ballState, settings)}
       >
-        <svg ref={svgRef} width="64" height="64" viewBox="0 0 64 64" style={{ transition: 'transform 0.1s', position: 'relative', zIndex: 1 }}>
+        <svg ref={svgRef} width={ballSize} height={ballSize} viewBox="0 0 64 64" style={{ transition: 'transform 0.1s', position: 'relative', zIndex: 1 }}>
           <circle cx="32" cy="32" r="30" fill="#1a1a1a" />
           <defs><clipPath id="bc"><circle cx="32" cy="32" r="28" /></clipPath></defs>
           <path ref={wave2Ref} d="M0,50 L64,50 L64,64 L0,64 Z" fill={waterColor} clipPath="url(#bc)" opacity="0.35" />
@@ -337,12 +618,21 @@ export default function FloatingBallApp() {
           <circle cx="32" cy="32" r="30" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
         </svg>
 
-        {/* 红色数字 badge */}
+        {/* B4：免打扰时的小月亮标记 */}
+        {settings.dndActiveNow && (
+          <div style={{
+            position: 'absolute', bottom: 1, left: 1, zIndex: 10,
+            fontSize: 9, lineHeight: 1, opacity: 0.75,
+            ['WebkitAppRegion' as any]: 'no-drag',
+          }} title="免打扰中：只显示角标，不弹审批卡">🌙</div>
+        )}
+
+        {/* 数字 badge —— 审批为红色，普通事件为蓝灰 */}
         {badgeCount > 0 && (
           <div onClick={handleBadgeClick} style={{
             position: 'absolute', top: 2, right: 2, zIndex: 10,
             minWidth: 16, height: 16, borderRadius: 8,
-            backgroundColor: '#ef4444', color: 'white',
+            backgroundColor: badgeIsApproval ? '#ef4444' : '#6b7280', color: 'white',
             fontSize: 10, fontWeight: 'bold',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             padding: '0 3px', cursor: 'pointer',
@@ -355,6 +645,32 @@ export default function FloatingBallApp() {
       </div>
     </div>
   )
+}
+
+// ─── B6：面板配色常量（原先散落写死 '#000'，集中管理便于后续接主题）───
+const PANEL_BG = 'rgba(18,18,18,0.96)'
+const TEXT_MAIN = 'rgba(255,255,255,0.85)'
+const TEXT_DIM = 'rgba(255,255,255,0.45)'
+
+type BallGlow = 'idle' | 'working' | 'approval' | 'alert' | 'celebrate'
+
+function buildTooltip(
+  activeState: ClaudeState | null,
+  waterLevel: number,
+  ballState: string,
+  settings: BallSettings,
+): string {
+  const parts: string[] = []
+  parts.push(activeState ? `${waterLevel.toFixed(0)}% context` : 'No session')
+  const stateLabel: Record<string, string> = {
+    idle: '空闲', working: '执行中', waiting: '等待审批',
+    alert: '出现错误', celebrate: '任务完成',
+  }
+  if (stateLabel[ballState]) parts.push(stateLabel[ballState])
+  if (settings.dndActiveNow) parts.push('免打扰中')
+  if (settings.clickThrough) parts.push('穿透模式')
+  parts.push('右键菜单')
+  return parts.join(' · ')
 }
 
 function getToolSummary(approval: ApprovalRequest): string {
@@ -374,8 +690,18 @@ function getToolSummary(approval: ApprovalRequest): string {
 
 // 复杂审批判断：PermissionRequest 类型可以用 Allow/Deny 处理；
 // 其他类型（如 Notification、多选确认等）需要回到主界面操作。
+// 三层检测，无需穷举工具名：
+//   1. hookEvent 不是 PermissionRequest（如 Notification）
+//   2. 工具名是 AskUserQuestion（已知交互式工具）
+//   3. 结构检测：toolInput 含 question 或 options 字段 → 交互式，非权限请求
 function isComplexApproval(approval: ApprovalRequest): boolean {
-  return approval.hookEvent !== 'PermissionRequest'
+  if (approval.hookEvent !== 'PermissionRequest') return true
+  if (approval.tool === 'AskUserQuestion') return true
+  const input = approval.toolInput
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    if ('question' in input || 'options' in input) return true
+  }
+  return false
 }
 
 function getWaterColor(status: 'normal' | 'warning' | 'critical'): string {
@@ -386,10 +712,12 @@ function getWaterColor(status: 'normal' | 'warning' | 'critical'): string {
   }
 }
 
-function getGlowColor(status: 'idle' | 'working' | 'approval'): string {
+function getGlowColor(status: BallGlow): string {
   switch (status) {
-    case 'working': return '#d97756'   // 螃蟹原色
-    case 'approval': return '#c4583a'  // 加深螃蟹色
+    case 'working': return '#d97756'    // 螃蟹原色
+    case 'approval': return '#c4583a'   // 加深螃蟹色
+    case 'alert': return '#ef4444'      // B2：错误 —— 红
+    case 'celebrate': return '#10b981'  // B2：完成 —— 绿
     default: return '#e8825a'
   }
 }

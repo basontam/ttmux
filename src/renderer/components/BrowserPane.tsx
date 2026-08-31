@@ -126,9 +126,10 @@ export default function BrowserPane({ url: initialUrl }: Props) {
   useEffect(() => {
     const api = (window as any).ttmux?.browser
     if (!api?.onOpenTab) return
-    api.onOpenTab((url: string) => {
+    const unsub = api.onOpenTab((url: string) => {
       if (url && !/^about:blank$/i.test(url)) newTab(url)
     })
+    return unsub
   }, [])
 
   const navigate = (target: string, tabId?: number) => {

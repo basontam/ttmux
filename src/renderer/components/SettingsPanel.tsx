@@ -1,6 +1,21 @@
 ﻿import React, { useState, useEffect } from 'react'
 import { useTheme } from '../App'
 
+interface CustomCommand {
+  id: string
+  name: string
+  command: string
+  description?: string
+  tags?: string[]
+}
+
+interface McpServer {
+  name: string
+  command: string
+  args?: string[]
+  enabled: boolean
+}
+
 interface Config {
   fontFamily: string
   fontSize: number
@@ -13,6 +28,14 @@ interface Config {
   enableNotifications: boolean
   notificationSound: boolean
   updateServerUrl?: string
+  customCommands?: CustomCommand[]
+  mcpServers?: McpServer[]
+  // B4：悬浮球（桌宠）设置
+  ballDoNotDisturb?: boolean
+  ballDndStart?: string
+  ballDndEnd?: string
+  ballClickThrough?: boolean
+  ballSize?: 64 | 96 | 128
 }
 
 const DEFAULT_CONFIG: Config = {
@@ -26,6 +49,11 @@ const DEFAULT_CONFIG: Config = {
   theme: 'light',
   enableNotifications: true,
   notificationSound: false,
+  customCommands: [],
+  mcpServers: [],
+  ballDoNotDisturb: false,
+  ballClickThrough: false,
+  ballSize: 64,
 }
 
 interface Props {
@@ -35,6 +63,10 @@ interface Props {
 export default function SettingsPanel({ onClose }: Props) {
   const [config, setConfig] = useState<Config>(DEFAULT_CONFIG)
   const { setTheme } = useTheme()
+  // V6-3：全局热键单独管理 —— 注册可能被系统拒绝，需要独立的即时反馈，
+  // 不能混在「保存后统一生效」的 config 表单里
+  const [hotkeyInput, setHotkeyInput] = useState('')
+  const [hotkeyMsg, setHotkeyMsg] = useState('')
 
   useEffect(() => {
     if (window.ttmux?.config?.load) {
@@ -42,6 +74,14 @@ export default function SettingsPanel({ onClose }: Props) {
         if (cfg) setConfig({ ...DEFAULT_CONFIG, ...cfg })
       })
     }
+    // 读取当前热键状态（configured 是用户配置值，active 表示是否真的注册成功）
+    ;(window as any).ttmux?.hotkey?.get?.().then((h: any) => {
+      if (!h) return
+      setHotkeyInput(h.configured ?? h.accelerator ?? '')
+      if (h.configured && !h.active) {
+        setHotkeyMsg(`✗ ${h.configured} 注册失败（可能被其他程序占用）`)
+      }
+    }).catch(() => {})
   }, [])
 
   const save = async () => {
@@ -190,6 +230,92 @@ export default function SettingsPanel({ onClose }: Props) {
             />
           </Section>
 
+          {/* V6-3：Quake 模式全局热键 */}
+          <Section title="全局热键">
+            <Field label="呼出/收回主窗口">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={hotkeyInput}
+                  onChange={e => setHotkeyInput(e.target.value)}
+                  placeholder="Alt+Space（留空 = 关闭）"
+                  className="flex-1 bg-surface text-text-primary px-3 py-1.5 rounded-lg border border-border-subtle outline-none text-sm placeholder-text-placeholder"
+                />
+                <button
+                  onClick={async () => {
+                    setHotkeyMsg('注册中...')
+                    try {
+                      const r = await (window as any).ttmux?.hotkey?.set(hotkeyInput.trim())
+                      if (r?.ok) {
+                        setHotkeyMsg(hotkeyInput.trim() ? `✓ 已生效：${r.accelerator}` : '✓ 已关闭')
+                      } else {
+                        setHotkeyMsg(`✗ ${r?.error || '注册失败'}`)
+                      }
+                    } catch (e: any) {
+                      setHotkeyMsg(`✗ ${e?.message || '注册失败'}`)
+                    }
+                    setTimeout(() => setHotkeyMsg(''), 5000)
+                  }}
+                  className="px-3 py-1.5 text-xs bg-accent text-white rounded-lg hover:opacity-90"
+                >应用</button>
+              </div>
+            </Field>
+            {hotkeyMsg && (
+              <div className={`text-[10px] px-1 mt-1 ${hotkeyMsg.startsWith('✗') ? 'text-red-400' : 'text-green-400'}`}>
+                {hotkeyMsg}
+              </div>
+            )}
+            <div className="text-[10px] text-text-placeholder px-1 mt-1">
+              全局热键为系统独占，若被输入法/截图工具占用会注册失败并提示。需含修饰键，如 Alt+Space、Ctrl+Shift+Backquote。
+            </div>
+          </Section>
+
+          {/* B4：悬浮球（桌宠）设置 */}
+          <Section title="悬浮球">
+            <Toggle
+              label="免打扰（只显示角标，不弹审批卡）"
+              value={!!config.ballDoNotDisturb}
+              onChange={v => setConfig({ ...config, ballDoNotDisturb: v })}
+            />
+            {config.ballDoNotDisturb && (
+              <div className="flex items-center gap-2 px-1 mt-1 mb-1">
+                <input
+                  type="time"
+                  value={config.ballDndStart || ''}
+                  onChange={e => setConfig({ ...config, ballDndStart: e.target.value })}
+                  className="bg-surface text-text-primary px-2 py-1 rounded border border-border-subtle outline-none text-xs"
+                />
+                <span className="text-xs text-text-muted">至</span>
+                <input
+                  type="time"
+                  value={config.ballDndEnd || ''}
+                  onChange={e => setConfig({ ...config, ballDndEnd: e.target.value })}
+                  className="bg-surface text-text-primary px-2 py-1 rounded border border-border-subtle outline-none text-xs"
+                />
+                <span className="text-[10px] text-text-placeholder">留空 = 全天</span>
+              </div>
+            )}
+            <Toggle
+              label="鼠标穿透（不遮挡下层窗口）"
+              value={!!config.ballClickThrough}
+              onChange={v => setConfig({ ...config, ballClickThrough: v })}
+            />
+            <div className="text-[10px] text-text-placeholder px-1 mt-1 mb-1">
+              穿透开启后球体点不到（含右键菜单），需回到此处关闭。
+            </div>
+            <Field label="球体大小">
+              <select
+                value={config.ballSize || 64}
+                onChange={e => setConfig({ ...config, ballSize: Number(e.target.value) as 64 | 96 | 128 })}
+                className="w-full bg-surface text-text-primary px-3 py-1.5 rounded-lg border border-border-subtle outline-none text-sm"
+              >
+                <option value={64}>64 px（默认）</option>
+                <option value={96}>96 px</option>
+                <option value={128}>128 px</option>
+              </select>
+            </Field>
+          </Section>
+
           <Section title="Auto Update">
             <Field label="Update Server">
               <input
@@ -227,6 +353,114 @@ export default function SettingsPanel({ onClose }: Props) {
             >
               立即检测
             </button>
+          </Section>
+
+          <Section title="Skills / Custom Commands">
+            <div className="space-y-2">
+              {(config.customCommands || []).map((cmd, idx) => (
+                <div key={cmd.id || idx} className="flex items-center gap-2 bg-surface rounded-lg p-2">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs text-text-primary font-medium truncate">{cmd.name}</div>
+                    <div className="text-[10px] text-text-muted font-mono truncate">{cmd.command}</div>
+                    {cmd.description && <div className="text-[10px] text-text-placeholder truncate">{cmd.description}</div>}
+                  </div>
+                  <button
+                    onClick={() => {
+                      const cmds = [...(config.customCommands || [])]
+                      cmds.splice(idx, 1)
+                      setConfig({ ...config, customCommands: cmds })
+                    }}
+                    className="text-red-400 hover:text-red-300 text-xs px-1"
+                  >✕</button>
+                </div>
+              ))}
+              <button
+                onClick={() => {
+                  const name = prompt('Skill name:')
+                  if (!name) return
+                  const command = prompt('Command template:')
+                  if (!command) return
+                  const description = prompt('Description (optional):') || ''
+                  const cmds = [...(config.customCommands || []), { id: crypto.randomUUID(), name, command, description }]
+                  setConfig({ ...config, customCommands: cmds })
+                }}
+                className="w-full px-3 py-1.5 text-xs bg-surface text-accent rounded-lg hover:bg-surface-hover border border-dashed border-border-subtle"
+              >
+                + Add Skill
+              </button>
+              <div className="text-[10px] text-text-placeholder px-1 mt-1">
+                Commands support template variables: <code className="text-accent">{'{{cwd}}'}</code> (workspace dir), <code className="text-accent">{'{{file}}'}</code> (selected file), <code className="text-accent">{'{{selection}}'}</code> (terminal selection)
+              </div>
+              <div className="flex gap-2 mt-1">
+                <button
+                  onClick={() => {
+                    const data = JSON.stringify(config.customCommands || [], null, 2)
+                    navigator.clipboard.writeText(data)
+                  }}
+                  className="text-[10px] text-text-muted hover:text-accent"
+                >Export to clipboard</button>
+                <button
+                  onClick={async () => {
+                    const text = prompt('Paste skills JSON:')
+                    if (!text) return
+                    try {
+                      const imported = JSON.parse(text)
+                      if (Array.isArray(imported)) {
+                        setConfig({ ...config, customCommands: [...(config.customCommands || []), ...imported] })
+                      }
+                    } catch { alert('Invalid JSON') }
+                  }}
+                  className="text-[10px] text-text-muted hover:text-accent"
+                >Import from clipboard</button>
+              </div>
+            </div>
+          </Section>
+
+          <Section title="MCP Servers">
+            <div className="space-y-2">
+              {(config.mcpServers || []).map((srv, idx) => (
+                <div key={idx} className="flex items-center gap-2 bg-surface rounded-lg p-2">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs text-text-primary font-medium truncate">{srv.name}</div>
+                    <div className="text-[10px] text-text-muted font-mono truncate">{srv.command} {(srv.args || []).join(' ')}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const servers = [...(config.mcpServers || [])]
+                      servers[idx] = { ...servers[idx], enabled: !servers[idx].enabled }
+                      setConfig({ ...config, mcpServers: servers })
+                    }}
+                    className={`text-[10px] px-2 py-0.5 rounded ${srv.enabled ? 'bg-green-900/30 text-green-400' : 'bg-red-900/30 text-red-400'}`}
+                  >{srv.enabled ? 'ON' : 'OFF'}</button>
+                  <button
+                    onClick={() => {
+                      const servers = [...(config.mcpServers || [])]
+                      servers.splice(idx, 1)
+                      setConfig({ ...config, mcpServers: servers })
+                    }}
+                    className="text-red-400 hover:text-red-300 text-xs px-1"
+                  >✕</button>
+                </div>
+              ))}
+              <button
+                onClick={() => {
+                  const name = prompt('Server name (e.g. postgres, filesystem):')
+                  if (!name) return
+                  const command = prompt('Command (e.g. npx, node):')
+                  if (!command) return
+                  const argsStr = prompt('Args (space-separated, optional):') || ''
+                  const args = argsStr.trim() ? argsStr.trim().split(/\s+/) : []
+                  const servers = [...(config.mcpServers || []), { name, command, args, enabled: true }]
+                  setConfig({ ...config, mcpServers: servers })
+                }}
+                className="w-full px-3 py-1.5 text-xs bg-surface text-accent rounded-lg hover:bg-surface-hover border border-dashed border-border-subtle"
+              >
+                + Add MCP Server
+              </button>
+            </div>
+            <div className="text-[10px] text-text-placeholder px-1 mt-2">
+              MCP servers extend Claude's tool capabilities. Configure servers like filesystem, postgres, etc.
+            </div>
           </Section>
         </div>
 

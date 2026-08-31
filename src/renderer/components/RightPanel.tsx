@@ -1,28 +1,34 @@
-﻿import React, { useState, useRef, useCallback, useEffect } from 'react'
+import React, { useState, useRef, useCallback, useEffect } from 'react'
 import FileTreePane from './FileTreePane'
-import DiffPane from './DiffPane'
+import GitPanel from './GitPanel'
 import SmartPreview from './SmartPreview'
 import VaultPane from './VaultPane'
+import KanbanPanel from './KanbanPanel'
+import ContextLedger from './ContextLedger'
+import MemoryPanel from './MemoryPanel'
+import PromptLibrary from './PromptLibrary'
 
-export type RightPaneType = 'files' | 'diff' | 'preview' | 'vault' | null
+export type RightPaneType = 'files' | 'git' | 'preview' | 'vault' | 'kanban' | 'usage' | 'memory' | 'prompts' | null
 
 interface Props {
   visible: boolean
   type: RightPaneType
   cwd: string
   selectedFile: string
+  activePaneId: number | null
   onSelectFile: (path: string) => void
   onChangeType: (type: RightPaneType) => void
   onClearSelectedFile?: () => void
   onFileInsert?: (path: string) => void
   onResumeSession?: (session: any) => void
+  onPromptInject?: (text: string) => void
 }
 
 const MIN_WIDTH = 200
 const MAX_WIDTH = 800
 const STORAGE_KEY = 'ttmux.rightPanel.width'
 
-export default function RightPanel({ visible, type, cwd, selectedFile, onSelectFile, onChangeType, onClearSelectedFile, onFileInsert, onResumeSession }: Props) {
+export default function RightPanel({ visible, type, cwd, selectedFile, activePaneId, onSelectFile, onChangeType, onClearSelectedFile, onFileInsert, onResumeSession, onPromptInject }: Props) {
   const [width, setWidth] = useState<number>(() => {
     const saved = localStorage.getItem(STORAGE_KEY)
     return saved ? Number(saved) : 360
@@ -47,7 +53,7 @@ export default function RightPanel({ visible, type, cwd, selectedFile, onSelectF
     if (!resizing) return
 
     const onMove = (e: MouseEvent) => {
-      const dx = e.clientX - startXRef.current  // 反转：向右拖 = 增大
+      const dx = e.clientX - startXRef.current
       const newWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidthRef.current + dx))
       setWidth(newWidth)
     }
@@ -70,15 +76,19 @@ export default function RightPanel({ visible, type, cwd, selectedFile, onSelectF
         style={{ width: `${width}px`, minWidth: `${MIN_WIDTH}px` }}
       >
         {/* 标签栏 */}
-        <div className="h-10 flex items-center border-b border-border-subtle bg-sidebar-bg flex-shrink-0">
+        <div className="h-10 flex items-center border-b border-border-subtle bg-sidebar-bg flex-shrink-0 overflow-x-auto">
           <PaneTab label="Files" icon="📁" active={type === 'files'} onClick={() => onChangeType('files')} />
-          <PaneTab label="Diff" icon="±" active={type === 'diff'} onClick={() => onChangeType('diff')} />
+          <PaneTab label="Git" icon="±" active={type === 'git'} onClick={() => onChangeType('git')} />
+          <PaneTab label="Kanban" icon="📋" active={type === 'kanban'} onClick={() => onChangeType('kanban')} />
+          <PaneTab label="Usage" icon="📊" active={type === 'usage'} onClick={() => onChangeType('usage')} />
+          <PaneTab label="Memory" icon="🧠" active={type === 'memory'} onClick={() => onChangeType('memory')} />
+          <PaneTab label="Prompts" icon="💬" active={type === 'prompts'} onClick={() => onChangeType('prompts')} />
           <PaneTab label="Vault" icon="🗄" active={type === 'vault'} onClick={() => onChangeType('vault')} />
           <PaneTab label="Preview" icon="👁" active={type === 'preview'} onClick={() => onChangeType('preview')} />
           <div className="flex-1" />
           <button
             onClick={() => onChangeType(null)}
-            className="px-3 text-text-muted hover:text-text-primary text-sm"
+            className="px-3 text-text-muted hover:text-text-primary text-sm flex-shrink-0"
             title="Close panel"
           >
             ✕
@@ -88,7 +98,11 @@ export default function RightPanel({ visible, type, cwd, selectedFile, onSelectF
         {/* 内容 */}
         <div className="flex-1 overflow-hidden">
           {type === 'files' && <FileTreePane rootPath={cwd} onFileSelect={onSelectFile} onFileInsert={onFileInsert} />}
-          {type === 'diff' && <DiffPane cwd={cwd} />}
+          {type === 'git' && <GitPanel cwd={cwd} />}
+          {type === 'kanban' && <KanbanPanel paneId={activePaneId} />}
+          {type === 'usage' && <ContextLedger paneId={activePaneId} />}
+          {type === 'memory' && <MemoryPanel cwd={cwd} />}
+          {type === 'prompts' && <PromptLibrary onInject={onPromptInject} />}
           {type === 'vault' && <VaultPane cwd={cwd} onResumeSession={onResumeSession} />}
           {type === 'preview' && <SmartPreview filePath={selectedFile} onClose={onClearSelectedFile} />}
         </div>
@@ -108,7 +122,7 @@ function PaneTab({ label, icon, active, onClick }: { label: string; icon: string
   return (
     <button
       onClick={onClick}
-      className={`px-3 h-full text-xs flex items-center gap-1.5 border-b-2 transition-colors ${
+      className={`px-2 h-full text-[11px] flex items-center gap-1 border-b-2 transition-colors flex-shrink-0 ${
         active
           ? 'border-accent text-text-primary bg-sidebar-active'
           : 'border-transparent text-text-muted hover:text-text-secondary'

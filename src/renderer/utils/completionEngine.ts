@@ -1,4 +1,5 @@
 // Tab 补全引擎：PATH 可执行文件 + Shell 内置命令 + 命令历史（持久化到 localStorage）
+import { debug } from './debug'
 
 export interface CompletionSuggestion {
   text: string
@@ -41,7 +42,7 @@ export class CompletionEngine {
         // 合并：PATH commands + Shell builtins，去重
         const merged = new Set<string>([...(cmds || []), ...SHELL_BUILTINS])
         this.commands = Array.from(merged).sort()
-        console.log('[CompletionEngine] Loaded', this.commands.length, 'commands (PATH + builtins)')
+        debug('CompletionEngine', 'Loaded', this.commands.length, 'commands (PATH + builtins)')
       } catch (err) {
         console.error('[CompletionEngine] Failed to load commands:', err)
         this.commands = [...SHELL_BUILTINS]

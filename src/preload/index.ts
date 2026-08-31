@@ -29,10 +29,14 @@ contextBridge.exposeInMainWorld('ttmux', {
     isProcessRunning: (id: number, processName: string) =>
       ipcRenderer.invoke('pty:isProcessRunning', id, processName),
     onData: (callback: (id: number, data: string) => void) => {
-      ipcRenderer.on('pty:data', (_event, id, data) => callback(id, data))
+      const handler = (_event: Electron.IpcRendererEvent, id: number, data: string) => callback(id, data)
+      ipcRenderer.on('pty:data', handler)
+      return () => ipcRenderer.removeListener('pty:data', handler)
     },
     onExit: (callback: (id: number, exitCode: number) => void) => {
-      ipcRenderer.on('pty:exit', (_event, id, exitCode) => callback(id, exitCode))
+      const handler = (_event: Electron.IpcRendererEvent, id: number, exitCode: number) => callback(id, exitCode)
+      ipcRenderer.on('pty:exit', handler)
+      return () => ipcRenderer.removeListener('pty:exit', handler)
     },
   },
   window: {
@@ -48,6 +52,14 @@ contextBridge.exposeInMainWorld('ttmux', {
     gitDiff: (cwd: string) => ipcRenderer.invoke('fs:gitDiff', cwd),
     gitStatus: (cwd: string) => ipcRenderer.invoke('fs:gitStatus', cwd),
     gitBranch: (cwd: string) => ipcRenderer.invoke('fs:gitBranch', cwd),
+    gitLog: (cwd: string, count?: number) => ipcRenderer.invoke('fs:gitLog', cwd, count),
+    gitBranchList: (cwd: string) => ipcRenderer.invoke('fs:gitBranchList', cwd),
+    gitAdd: (cwd: string, files: string[]) => ipcRenderer.invoke('fs:gitAdd', cwd, files),
+    gitCommit: (cwd: string, message: string) => ipcRenderer.invoke('fs:gitCommit', cwd, message),
+    gitPush: (cwd: string) => ipcRenderer.invoke('fs:gitPush', cwd),
+    gitPull: (cwd: string) => ipcRenderer.invoke('fs:gitPull', cwd),
+    readMemory: (cwd: string) => ipcRenderer.invoke('fs:readMemory', cwd),
+    writeMemory: (filePath: string, content: string) => ipcRenderer.invoke('fs:writeMemory', filePath, content),
     home: () => ipcRenderer.invoke('fs:home'),
     pickDir: () => ipcRenderer.invoke('fs:pickDir'),
   },
@@ -57,25 +69,43 @@ contextBridge.exposeInMainWorld('ttmux', {
   },
   notify: {
     toast: (title: string, body: string) => ipcRenderer.invoke('notify:toast', title, body),
+    agentNeedsAttention: (info: { agent: string; tool: string; message: string }) =>
+      ipcRenderer.invoke('floatingBall:agentNeedsAttention', info),
   },
   session: {
     save: (data: any) => ipcRenderer.invoke('session:save', data),
     load: () => ipcRenderer.invoke('session:load'),
+    // V6-2：终端滚动缓冲跨重启持久化
+    saveBuffer: (key: string, content: string) => ipcRenderer.invoke('session:saveBuffer', key, content),
+    loadBuffer: (key: string) => ipcRenderer.invoke('session:loadBuffer', key),
+    pruneBuffers: (validKeys: string[]) => ipcRenderer.invoke('session:pruneBuffers', validKeys),
   },
   config: {
     load: () => ipcRenderer.invoke('config:load'),
     save: (config: any) => ipcRenderer.invoke('config:save', config),
     path: () => ipcRenderer.invoke('config:path'),
   },
+  memories: {
+    load: (cwd?: string) => ipcRenderer.invoke('memories:load', cwd),
+    save: (memories: any[], cwd?: string) => ipcRenderer.invoke('memories:save', memories, cwd),
+  },
+  prompts: {
+    load: () => ipcRenderer.invoke('prompts:load'),
+    save: (prompts: any[]) => ipcRenderer.invoke('prompts:save', prompts),
+  },
   socket: {
     onRequest: (cb: (req: { id: number; action: string; params: any }) => void) => {
-      ipcRenderer.on('socket:request', (_event, req) => cb(req))
+      const handler = (_event: Electron.IpcRendererEvent, req: { id: number; action: string; params: any }) => cb(req)
+      ipcRenderer.on('socket:request', handler)
+      return () => ipcRenderer.removeListener('socket:request', handler)
     },
     respond: (id: number, result: any) => {
       ipcRenderer.send('socket:response', id, result)
     },
     onNotify: (cb: (params: any) => void) => {
-      ipcRenderer.on('socket:notify', (_event, params) => cb(params))
+      const handler = (_event: Electron.IpcRendererEvent, params: any) => cb(params)
+      ipcRenderer.on('socket:notify', handler)
+      return () => ipcRenderer.removeListener('socket:notify', handler)
     },
   },
   claude: {
@@ -83,8 +113,11 @@ contextBridge.exposeInMainWorld('ttmux', {
     unbind: (paneId: number) => ipcRenderer.invoke('claude:unbind', paneId),
     state: (paneId: number) => ipcRenderer.invoke('claude:state', paneId),
     rescan: (paneId: number) => ipcRenderer.invoke('claude:rescan', paneId),
+    usageHistory: (paneId: number) => ipcRenderer.invoke('claude:usageHistory', paneId),
     onUpdate: (cb: (states: Record<number, any>) => void) => {
-      ipcRenderer.on('claude:update', (_event, states) => cb(states))
+      const handler = (_event: Electron.IpcRendererEvent, states: Record<number, any>) => cb(states)
+      ipcRenderer.on('claude:update', handler)
+      return () => ipcRenderer.removeListener('claude:update', handler)
     },
   },
   vault: {
@@ -98,8 +131,24 @@ contextBridge.exposeInMainWorld('ttmux', {
   },
   browser: {
     onOpenTab: (cb: (url: string) => void) => {
-      ipcRenderer.on('browser:open-tab', (_event, url) => cb(url))
+      const handler = (_event: Electron.IpcRendererEvent, url: string) => cb(url)
+      ipcRenderer.on('browser:open-tab', handler)
+      return () => ipcRenderer.removeListener('browser:open-tab', handler)
     },
+  },
+  // B5：悬浮球迷你面板点击会话 → 主窗聚焦到对应 pane
+  onFocusPane: (cb: (paneId: number) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, paneId: number) => cb(paneId)
+    ipcRenderer.on('ttmux:focus-pane', handler)
+    return () => ipcRenderer.removeListener('ttmux:focus-pane', handler)
+  },
+  // V6-1：Trigger 引擎命中上报（终端输出正则匹配 → 桌宠事件 / 系统通知）
+  reportTrigger: (info: { paneId: number; action: string; ruleName: string; line: string }) =>
+    ipcRenderer.invoke('ball:reportTrigger', info),
+  // V6-3：Quake 模式全局热键
+  hotkey: {
+    get: () => ipcRenderer.invoke('hotkey:get'),
+    set: (accelerator: string) => ipcRenderer.invoke('hotkey:set', accelerator),
   },
   completion: {
     getCommands: () => ipcRenderer.invoke('completion:getCommands'),
@@ -121,16 +170,24 @@ contextBridge.exposeInMainWorld('ttmux', {
     download: () => ipcRenderer.invoke('updater:download'),
     install: () => ipcRenderer.invoke('updater:install'),
     onAvailable: (cb: (info: { version: string; releaseNotes: string; releaseDate: string }) => void) => {
-      ipcRenderer.on('updater:available', (_event, info) => cb(info))
+      const handler = (_event: Electron.IpcRendererEvent, info: { version: string; releaseNotes: string; releaseDate: string }) => cb(info)
+      ipcRenderer.on('updater:available', handler)
+      return () => ipcRenderer.removeListener('updater:available', handler)
     },
     onProgress: (cb: (data: { percent: number }) => void) => {
-      ipcRenderer.on('updater:progress', (_event, data) => cb(data))
+      const handler = (_event: Electron.IpcRendererEvent, data: { percent: number }) => cb(data)
+      ipcRenderer.on('updater:progress', handler)
+      return () => ipcRenderer.removeListener('updater:progress', handler)
     },
     onDownloaded: (cb: (data: { path: string; version: string }) => void) => {
-      ipcRenderer.on('updater:downloaded', (_event, data) => cb(data))
+      const handler = (_event: Electron.IpcRendererEvent, data: { path: string; version: string }) => cb(data)
+      ipcRenderer.on('updater:downloaded', handler)
+      return () => ipcRenderer.removeListener('updater:downloaded', handler)
     },
     onError: (cb: (data: { message: string }) => void) => {
-      ipcRenderer.on('updater:error', (_event, data) => cb(data))
+      const handler = (_event: Electron.IpcRendererEvent, data: { message: string }) => cb(data)
+      ipcRenderer.on('updater:error', handler)
+      return () => ipcRenderer.removeListener('updater:error', handler)
     },
   },
 })

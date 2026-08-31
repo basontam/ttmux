@@ -7,6 +7,7 @@ import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import http from 'http'
 import https from 'https'
+import { mlog } from './log'
 
 interface UpdateInfo {
   version: string
@@ -133,8 +134,8 @@ export function setupAutoUpdater(getMainWindow: () => BrowserWindow | null, getU
       const buf = await fetchUrl(latestJsonUrl)
       const info: UpdateInfo = JSON.parse(buf.toString('utf-8'))
 
-      if (!info.version || !info.url) {
-        console.warn('[Updater] Invalid latest.json: missing version or url')
+      if (!info.version || !info.url || !info.sha256) {
+        console.warn('[Updater] Invalid latest.json: missing version, url, or sha256')
         return
       }
 
@@ -147,7 +148,7 @@ export function setupAutoUpdater(getMainWindow: () => BrowserWindow | null, getU
       notifiedVersion = info.version
       latestUpdateInfo = info
 
-      console.log(`[Updater] New version available: ${info.version} (current: ${currentVersion})`)
+      mlog('Updater', `New version available: ${info.version} (current: ${currentVersion})`)
 
       const win = getMainWindow()
       if (win && !win.isDestroyed()) {
@@ -176,8 +177,8 @@ export function setupAutoUpdater(getMainWindow: () => BrowserWindow | null, getU
       const buf = await fetchUrl(latestJsonUrl)
       const info: UpdateInfo = JSON.parse(buf.toString('utf-8'))
 
-      if (!info.version || !info.url) {
-        return { status: 'error', message: '服务器返回数据格式异常' }
+      if (!info.version || !info.url || !info.sha256) {
+        return { status: 'error', message: '服务器返回数据格式异常（缺少 SHA256）' }
       }
 
       if (!isNewerVersion(info.version, currentVersion)) {
@@ -217,16 +218,21 @@ export function setupAutoUpdater(getMainWindow: () => BrowserWindow | null, getU
         }
       })
 
-      // SHA256 校验
-      if (latestUpdateInfo.sha256) {
-        const valid = verifySha256(destPath, latestUpdateInfo.sha256)
-        if (!valid) {
-          try { unlinkSync(destPath) } catch {}
-          if (win && !win.isDestroyed()) {
-            win.webContents.send('updater:error', { message: 'SHA256 校验失败，文件可能损坏' })
-          }
-          return { success: false, error: 'SHA256 mismatch' }
+      // SHA256 校验（强制）
+      if (!latestUpdateInfo.sha256) {
+        try { unlinkSync(destPath) } catch {}
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('updater:error', { message: '更新包缺少 SHA256 校验信息，已拒绝安装' })
         }
+        return { success: false, error: 'Missing SHA256' }
+      }
+      const valid = verifySha256(destPath, latestUpdateInfo.sha256)
+      if (!valid) {
+        try { unlinkSync(destPath) } catch {}
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('updater:error', { message: 'SHA256 校验失败，文件可能损坏' })
+        }
+        return { success: false, error: 'SHA256 mismatch' }
       }
 
       downloadedFilePath = destPath

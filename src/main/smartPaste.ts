@@ -7,6 +7,7 @@ import { ipcMain, clipboard } from 'electron'
 import { join } from 'path'
 import { writeFileSync, mkdirSync, existsSync, readdirSync, statSync, unlinkSync } from 'fs'
 import { homedir } from 'os'
+import { mlog } from './log'
 
 const PASTE_DIR = join(homedir(), '.ttmux', 'pastes')
 const RETENTION_MS = 24 * 60 * 60 * 1000  // 24小时
@@ -31,7 +32,7 @@ function cleanupExpired() {
         const stat = statSync(filepath)
         if (now - stat.mtimeMs > RETENTION_MS) {
           unlinkSync(filepath)
-          console.log(`[SmartPaste] Cleaned expired: ${name}`)
+          mlog('SmartPaste', `Cleaned expired: ${name}`)
         }
       } catch {}
     }
@@ -62,7 +63,7 @@ export function setupSmartPaste() {
     const placeholder = `[img#${imageCounter}]`
     imageCounter++
 
-    console.log(`[SmartPaste] Screenshot saved: ${filepath} as ${placeholder}`)
+    mlog('SmartPaste', `Screenshot saved: ${filepath} as ${placeholder}`)
 
     return { placeholder, path: filepath }
   })

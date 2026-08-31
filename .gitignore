@@ -35,3 +35,13 @@ D:\ttmux-test/
 # Temporary files
 *.tmp
 ~$*
+
+# electron-vite 构建时生成的临时配置（每次 build 都会新增，不应入库）
+electron.vite.config.*.mjs
+
+# 本轮开发的测试脚本与备份（仅本地调试用）
+.backup-t7b3/
+
+# 草稿
+article.md
+article-draft.md

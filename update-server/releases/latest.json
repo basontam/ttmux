@@ -1,7 +1,7 @@
 {
-  "version": "0.3.6",
-  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.3.6-x64-setup.exe",
-  "sha256": "b46ffb3996afc5c5ca7d400498bce572b4ff2b8b8c9bd73ee5e2a2e87e5ecee5",
-  "releaseNotes": "",
-  "releaseDate": "2026-05-23"
+  "version": "0.4.1",
+  "url": "https://updates.example.invalid/ttmux/releases/ttmux-0.4.1-x64-setup.exe",
+  "sha256": "791e8fb576ebb21dba2599f0dd70d53a1490df89503cc578ad2dfb5c51eef71a",
+  "releaseNotes": "语义分类 AI 记忆系统(8 种类型)；Prompt 提示词库(分类/搜索/一键注入)；MCP 配置联动 Claude Code settings.json；Skills 模板变量({{cwd}}/{{file}})；Codex workspace 自动恢复历史会话；修复悬浮球误弹窗(收紧 Codex 检测模式)；非 Claude Agent 等待输入时悬浮球提醒",
+  "releaseDate": "2026-05-29"
 }

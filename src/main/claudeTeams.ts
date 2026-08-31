@@ -2,9 +2,12 @@
 import { ipcMain, BrowserWindow } from 'electron'
 
 export function setupClaudeTeamsIPC() {
-  ipcMain.handle('teams:start', async (_event, options: { agents: string[]; cwd: string }) => {
-    // 通过渲染进程创建多个分屏
-    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0]
+  ipcMain.handle('teams:start', async (event, options: { agents: string[]; cwd: string }) => {
+    // 通过渲染进程创建多个分屏。
+    // 用 event.sender 反查发起方窗口 —— 这个 handler 本来就是渲染层调用的，
+    // 比 getFocusedWindow()（悬浮球聚焦时会误判）更准确。
+    const win = BrowserWindow.fromWebContents(event.sender)
+      || BrowserWindow.getFocusedWindow()
     if (!win) return { ok: false }
 
     win.webContents.send('teams:setup', {

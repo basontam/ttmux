@@ -2,11 +2,11 @@
 // 关键设计：每个 pane 绑定到 **一个具体的 sessionId（jsonl 文件）**，而非 cwd
 // 这样上下文不会因为同目录多次启动 Claude 而错误累加
 
-import { ipcMain, BrowserWindow } from 'electron'
+import { app, ipcMain, BrowserWindow } from 'electron'
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
-import { clearPendingApprovals } from './floatingBall'
+import { clearPendingApprovals, pushBallEvent } from './floatingBall'
 
 export interface ClaudeState {
   sessionId: string | null         // jsonl 文件名（去 .jsonl）
@@ -36,6 +36,15 @@ export interface ClaudeState {
   gitBranch: string | null
 }
 
+export interface UsageSnapshot {
+  timestamp: number
+  contextTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  costUsd: number | null
+  toolName: string | null
+}
+
 interface PaneMonitor {
   paneId: number
   cwd: string
@@ -47,6 +56,7 @@ interface PaneMonitor {
   state: ClaudeState
   countedRequestIds: Set<string>
   locked: boolean
+  usageHistory: UsageSnapshot[]  // 时序快照，最近 200 个数据点
 }
 
 const monitors = new Map<number, PaneMonitor>()
@@ -123,9 +133,125 @@ function findLatestJsonl(cwd: string, afterTimestamp?: number): string | null {
   return best?.path || null
 }
 
+function findLatestJsonlAny(): string | null {
+  const home = homedir()
+  const roots = [
+    join(home, '.claude-internal', 'projects'),
+    join(home, '.claude', 'projects'),
+  ]
+  let best: { path: string; mtime: number } | null = null
+  for (const root of roots) {
+    if (!existsSync(root)) continue
+    try {
+      for (const dir of readdirSync(root)) {
+        const dirPath = join(root, dir)
+        try {
+          if (!statSync(dirPath).isDirectory()) continue
+          for (const file of readdirSync(dirPath).filter((n: string) => n.endsWith('.jsonl'))) {
+            const fp = join(dirPath, file)
+            try {
+              const st = statSync(fp)
+              if (st.size === 0) continue
+              if (!best || st.mtimeMs > best.mtime) {
+                best = { path: fp, mtime: st.mtimeMs }
+              }
+            } catch {}
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  // 也扫描 Codex 目录
+  const codexResult = findLatestCodexJsonl()
+  if (codexResult && (!best || codexResult.mtime > best.mtime)) {
+    best = codexResult
+  }
+  return best?.path || null
+}
+
+// 查找最近的 Codex session JSONL（按 mtime）
+// Codex 路径: ~/.codex[-internal]/sessions/YYYY/MM/DD/rollout-*.jsonl
+function findLatestCodexJsonl(afterTimestamp?: number, cwd?: string): { path: string; mtime: number } | null {
+  const home = homedir()
+  const codexRoots = [
+    join(home, '.codex', 'sessions'),
+    join(home, '.codex-internal', 'sessions'),
+  ]
+  let best: { path: string; mtime: number } | null = null
+  for (const sessRoot of codexRoots) {
+    if (!existsSync(sessRoot)) continue
+    try {
+      // 遍历 YYYY/MM/DD 结构 — 只看最近几个日期目录
+      const years = readdirSync(sessRoot).filter(n => /^\d{4}$/.test(n)).sort().reverse().slice(0, 2)
+      for (const year of years) {
+        const yearDir = join(sessRoot, year)
+        if (!existsSync(yearDir)) continue
+        const months = readdirSync(yearDir).filter(n => /^\d{2}$/.test(n)).sort().reverse().slice(0, 2)
+        for (const month of months) {
+          const monthDir = join(yearDir, month)
+          if (!existsSync(monthDir)) continue
+          const days = readdirSync(monthDir).filter(n => /^\d{2}$/.test(n)).sort().reverse().slice(0, 3)
+          for (const day of days) {
+            const dayDir = join(monthDir, day)
+            if (!existsSync(dayDir)) continue
+            const files = readdirSync(dayDir).filter(n => n.endsWith('.jsonl'))
+            for (const file of files) {
+              const fp = join(dayDir, file)
+              try {
+                const st = statSync(fp)
+                if (st.size === 0) continue
+                if (afterTimestamp && st.mtimeMs < afterTimestamp) continue
+                if (!best || st.mtimeMs > best.mtime) {
+                  best = { path: fp, mtime: st.mtimeMs }
+                }
+              } catch {}
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  // 如果指定了 cwd，验证 session_meta 的 cwd 匹配
+  if (best && cwd) {
+    const match = readCodexSessionCwd(best.path)
+    if (match && match.toLowerCase() !== cwd.replace(/[\\/]+$/, '').toLowerCase()) {
+      // cwd 不匹配，不返回
+      return null
+    }
+  }
+  return best
+}
+
+// 读取 Codex JSONL 第一行的 session_meta.payload.cwd
+function readCodexSessionCwd(filePath: string): string | null {
+  try {
+    const fd = require('fs').openSync(filePath, 'r')
+    try {
+      // 只读第一行（session_meta 通常在开头）
+      const buf = Buffer.alloc(2048)
+      const bytesRead = require('fs').readSync(fd, buf, 0, 2048, 0)
+      const text = buf.toString('utf-8', 0, bytesRead)
+      const firstLine = text.split('\n')[0]
+      if (firstLine) {
+        const obj = JSON.parse(firstLine)
+        if (obj.type === 'session_meta' && obj.payload?.cwd) {
+          return obj.payload.cwd.replace(/[\\/]+$/, '')
+        }
+      }
+    } finally {
+      require('fs').closeSync(fd)
+    }
+  } catch {}
+  return null
+}
+
 function inferContextLimit(model: string | null, contextTokens: number): number {
-  // 如果实测 token 超过 200K，必然是 1M 窗口
+  // 如果实测 token 超过 200K，必然是大窗口
   if (contextTokens > 200_000) return 1_000_000
+
+  // Codex 类模型用自己报告的窗口（由 token_count 的 model_context_window 设置）
+  // 如果 contextLimit 已被 Codex parser 设为非默认值，直接返回
+  // (此函数只在 Claude 模式下覆盖 contextLimit)
 
   // 优先从 settings.json 读取用户选择的模型
   const settingsModel = readSettingsModel()
@@ -254,20 +380,170 @@ function processJsonlLine(line: string, state: ClaudeState, countedReqs: Set<str
   }
 }
 
+// Codex JSONL 格式解析
+function processCodexLine(line: string, state: ClaudeState) {
+  let obj: any
+  try {
+    obj = JSON.parse(line)
+  } catch {
+    return
+  }
+
+  // session_meta → 提取 model 和 cwd
+  if (obj.type === 'session_meta' && obj.payload) {
+    if (obj.payload.model_provider) {
+      state.model = obj.payload.model_provider
+    }
+  }
+
+  // turn_context → 更精确的 model 名
+  if (obj.type === 'turn_context' && obj.payload) {
+    if (obj.payload.model) state.model = obj.payload.model
+  }
+
+  // event_msg: token_count → 用量数据
+  if (obj.type === 'event_msg' && obj.payload?.type === 'token_count') {
+    const info = obj.payload.info
+    if (info) {
+      const total = info.total_token_usage
+      const last = info.last_token_usage
+      if (total) {
+        state.outputTokens = total.output_tokens || 0
+        state.cacheReadTokens = total.cached_input_tokens || 0
+      }
+      if (last) {
+        // last_token_usage = 当前请求的 context 大小
+        state.contextTokens = (last.input_tokens || 0) + (last.cached_input_tokens || 0)
+        state.inputTokens = last.input_tokens || 0
+      }
+      if (info.model_context_window) {
+        state.contextLimit = info.model_context_window
+      }
+    }
+    state.isWorking = false
+  }
+
+  // event_msg: task_started → 正在工作
+  if (obj.type === 'event_msg' && obj.payload?.type === 'task_started') {
+    state.isWorking = true
+  }
+
+  // event_msg: task_complete → 完成
+  if (obj.type === 'event_msg' && obj.payload?.type === 'task_complete') {
+    state.isWorking = false
+    state.currentTool = null
+  }
+
+  // response_item: function_call → 工具调用
+  if (obj.type === 'response_item' && obj.payload?.type === 'function_call') {
+    state.currentTool = obj.payload.name || 'function_call'
+    state.toolUseCount += 1
+    state.isWorking = true
+  }
+
+  // response_item: function_call_output → 工具完成
+  if (obj.type === 'response_item' && obj.payload?.type === 'function_call_output') {
+    state.currentTool = null
+  }
+
+  // event_msg: user_message → 用户输入了新请求
+  if (obj.type === 'event_msg' && obj.payload?.type === 'user_message') {
+    state.isWorking = true
+  }
+}
+
+// 判断 JSONL 文件是否是 Codex 格式（看文件路径或第一行）
+function isCodexFormat(filePath: string): boolean {
+  return filePath.includes('.codex')
+}
+
+/**
+ * 从既有 jsonl 的尾部只提取「会话元信息」（模型名），
+ * 刻意不碰任何 token 计数 —— 那些属于上一次会话，不应记到本 pane 头上。
+ */
+function seedMetaFromTail(filePath: string, state: ClaudeState): void {
+  const fs = require('fs')
+  let fd: number | null = null
+  try {
+    const st = fs.statSync(filePath)
+    const readLen = Math.min(64 * 1024, st.size)
+    if (readLen <= 0) return
+    fd = fs.openSync(filePath, 'r')
+    const buf = Buffer.alloc(readLen)
+    fs.readSync(fd, buf, 0, readLen, st.size - readLen)
+    const lines = buf.toString('utf-8').split('\n').filter(Boolean)
+    // 从后往前找第一条带 model 的记录
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const obj = JSON.parse(lines[i])
+        const model = obj?.message?.model || obj?.model
+        if (model && typeof model === 'string') {
+          state.model = model
+          return
+        }
+      } catch {}
+    }
+  } catch {}
+  finally {
+    if (fd != null) { try { fs.closeSync(fd) } catch {} }
+  }
+}
+
 function tickMonitor(monitor: PaneMonitor) {
   const now = Date.now()
   if (now - monitor.lastCheck < 500) return  // 节流 500ms
   monitor.lastCheck = now
 
   // 1. 如果还没锁定 jsonl，持续查找最新创建的文件（bind 之后创建的优先）
-  if (!monitor.locked && monitor.cwd) {
-    const found = findLatestJsonl(monitor.cwd, monitor.bindTime)
+  //    当 cwd 为空时（工作区未绑定目录），扫描所有项目目录找最近活跃的会话
+  if (!monitor.locked) {
+    let found: string | null = null
+    if (monitor.cwd) {
+      // 先找 Claude，再找 Codex，取更新的
+      const claudeFound = findLatestJsonl(monitor.cwd, monitor.bindTime)
+      const codexFound = findLatestCodexJsonl(monitor.bindTime, monitor.cwd)
+      if (claudeFound && codexFound) {
+        const cSt = statSync(claudeFound)
+        found = codexFound.mtime > cSt.mtimeMs ? codexFound.path : claudeFound
+      } else {
+        found = claudeFound || codexFound?.path || null
+      }
+    } else {
+      // cwd 为空（工作区未绑定目录）时，原实现用 findLatestJsonlAny() 跨所有
+      // 项目目录找最近修改的 jsonl —— 这会把别的项目的会话用量显示到本 pane 上，
+      // 是「还没调用模型就有用量」的另一半原因。
+      // 现在要求该文件在本 pane 绑定之后仍有活动，才认为它跟本 pane 有关。
+      const any = findLatestJsonlAny()
+      if (any) {
+        try {
+          const st = statSync(any)
+          if (st.mtimeMs >= monitor.bindTime) found = any
+        } catch {}
+      }
+    }
     if (found && found !== monitor.jsonlPath) {
       monitor.jsonlPath = found
-      monitor.filePos = 0
       monitor.lastMtime = 0
       monitor.state = emptyState()
       monitor.countedRequestIds.clear()
+
+      // 修复「还没调用模型就显示用量」：
+      // 原实现把 filePos 置 0，会从文件开头重放整个历史会话，
+      // 把上一次（甚至别的项目）的累计 token 全算进本 pane。
+      // 现在只对「绑定后才创建的新会话」从头读；命中的是既有文件时，
+      // 从当前末尾开始，只统计本次绑定之后真正新增的内容。
+      let startPos = 0
+      try {
+        const st = statSync(found)
+        const birth = st.birthtimeMs || st.mtimeMs
+        const isFreshSession = birth >= monitor.bindTime
+        startPos = isFreshSession ? 0 : st.size
+        if (!isFreshSession) {
+          // 沿用文件里已有的会话元信息（模型名等），但不继承任何用量计数
+          try { seedMetaFromTail(found, monitor.state) } catch {}
+        }
+      } catch {}
+      monitor.filePos = startPos
 
       const fileName = found.split(/[\\/]/).pop() || ''
       monitor.state.sessionId = fileName.replace(/\.jsonl$/, '')
@@ -299,26 +575,36 @@ function tickMonitor(monitor: PaneMonitor) {
 
   try {
     const fd = require('fs').openSync(monitor.jsonlPath, 'r')
-    const remaining = stat.size - monitor.filePos
-    if (remaining > 0) {
-      const buf = Buffer.alloc(remaining)
-      require('fs').readSync(fd, buf, 0, remaining, monitor.filePos)
-      const text = buf.toString('utf-8')
-      const lines = text.split('\n').filter(Boolean)
-      for (const line of lines) {
-        processJsonlLine(line, monitor.state, monitor.countedRequestIds)
+    try {
+      const remaining = stat.size - monitor.filePos
+      if (remaining > 0) {
+        const buf = Buffer.alloc(remaining)
+        require('fs').readSync(fd, buf, 0, remaining, monitor.filePos)
+        const text = buf.toString('utf-8')
+        const lines = text.split('\n').filter(Boolean)
+        const useCodexParser = isCodexFormat(monitor.jsonlPath!)
+        for (const line of lines) {
+          if (useCodexParser) {
+            processCodexLine(line, monitor.state)
+          } else {
+            processJsonlLine(line, monitor.state, monitor.countedRequestIds)
+          }
+        }
+        monitor.filePos = stat.size
+        // 文件有新内容写入，说明这确实是活跃的当前会话，锁定它
+        if (!monitor.locked && lines.length > 0) {
+          monitor.locked = true
+        }
       }
-      monitor.filePos = stat.size
-      // 文件有新内容写入，说明这确实是活跃的当前会话，锁定它
-      if (!monitor.locked && lines.length > 0) {
-        monitor.locked = true
-      }
+    } finally {
+      require('fs').closeSync(fd)
     }
-    require('fs').closeSync(fd)
   } catch {}
 
-  // 4. 推断 context limit
-  monitor.state.contextLimit = inferContextLimit(monitor.state.model, monitor.state.contextTokens)
+  // 4. 推断 context limit（仅 Claude 格式；Codex 自己报告 model_context_window）
+  if (!isCodexFormat(monitor.jsonlPath || '')) {
+    monitor.state.contextLimit = inferContextLimit(monitor.state.model, monitor.state.contextTokens)
+  }
 
   // 5. 合并 hook 数据
   const hook = readHookData()
@@ -329,6 +615,28 @@ function tickMonitor(monitor: PaneMonitor) {
       if (hook.used_percentage != null) monitor.state.hookUsedPercentage = hook.used_percentage
       if (hook.total_cost != null) monitor.state.hookCostUsd = hook.total_cost
       if (hook.total_input_tokens) monitor.state.contextTokens = hook.total_input_tokens
+    }
+  }
+
+  // 6. 记录时序快照（每次有新数据写入时）
+  if (monitor.state.contextTokens > 0) {
+    const lastSnap = monitor.usageHistory[monitor.usageHistory.length - 1]
+    const shouldRecord = !lastSnap ||
+      lastSnap.contextTokens !== monitor.state.contextTokens ||
+      lastSnap.outputTokens !== monitor.state.outputTokens
+    if (shouldRecord) {
+      monitor.usageHistory.push({
+        timestamp: Date.now(),
+        contextTokens: monitor.state.contextTokens,
+        outputTokens: monitor.state.outputTokens,
+        cacheReadTokens: monitor.state.cacheReadTokens,
+        costUsd: monitor.state.hookCostUsd || null,
+        toolName: monitor.state.currentTool,
+      })
+      // 限制最多 200 条
+      if (monitor.usageHistory.length > 200) {
+        monitor.usageHistory = monitor.usageHistory.slice(-200)
+      }
     }
   }
 }
@@ -348,6 +656,7 @@ export function setupClaudeMonitorIPC() {
         state: emptyState(),
         countedRequestIds: new Set(),
         locked: false,
+        usageHistory: [],
       }
       monitors.set(paneId, m)
     } else if (m.cwd !== cwd && !m.locked) {
@@ -358,6 +667,7 @@ export function setupClaudeMonitorIPC() {
       m.filePos = 0
       m.state = emptyState()
       m.countedRequestIds.clear()
+      m.usageHistory = []
     }
     tickMonitor(m)
     return m.state
@@ -384,20 +694,56 @@ export function setupClaudeMonitorIPC() {
     m.bindTime = Date.now()
     m.state = emptyState()
     m.countedRequestIds.clear()
+    m.usageHistory = []
     tickMonitor(m)
     return m.state
   })
 
+  // 获取用量历史（时序数据）
+  ipcMain.handle('claude:usageHistory', (_event, paneId: number) => {
+    const m = monitors.get(paneId)
+    if (!m) return []
+    return m.usageHistory
+  })
+
   // 后台轮询：每秒推送状态变化给所有渲染进程
   let prevAnyWorking = false
-  setInterval(() => {
+  // B1：上一轮各 pane 状态快照，用于差分产生 done 事件
+  const prevPaneSnapshot = new Map<number, { working: boolean; todoTotal: number; todoDone: number }>()
+
+  const pollTimer = setInterval(() => {
     const states: Record<number, ClaudeState> = {}
     let anyWorking = false
     for (const [id, m] of monitors) {
       tickMonitor(m)
       states[id] = m.state
-      if (m.state.isWorking || m.state.currentTool) anyWorking = true
+      const working = !!(m.state.isWorking || m.state.currentTool)
+      if (working) anyWorking = true
+
+      // ─── B1：状态差分 → 桌宠事件 ───
+      // 在既有轮询里做差分，避免为此重构 claudeMonitor 的导出结构
+      const todos = m.state.todos || []
+      const todoTotal = todos.length
+      const todoDone = todos.filter(t => t.status === 'completed').length
+      const prev = prevPaneSnapshot.get(id)
+      if (prev && prev.working && !working) {
+        // 由「工作中」变为「空闲」= 一轮执行结束
+        const allDone = todoTotal > 0 && todoDone === todoTotal
+        pushBallEvent({
+          type: 'done',
+          paneId: id,
+          agent: m.state.model || undefined,
+          title: allDone ? '任务全部完成' : '本轮执行结束',
+          detail: todoTotal > 0 ? `${todoDone}/${todoTotal} todos` : undefined,
+        })
+      }
+      prevPaneSnapshot.set(id, { working, todoTotal, todoDone })
     }
+    // 清理已解绑 pane 的快照，防止 Map 无界增长
+    for (const id of Array.from(prevPaneSnapshot.keys())) {
+      if (!monitors.has(id)) prevPaneSnapshot.delete(id)
+    }
+
     // 状态从"非工作"变为"工作" → 说明用户在终端授权了，清除悬浮球 badge
     if (anyWorking && !prevAnyWorking) {
       clearPendingApprovals()
@@ -405,7 +751,12 @@ export function setupClaudeMonitorIPC() {
     prevAnyWorking = anyWorking
 
     BrowserWindow.getAllWindows().forEach(win => {
-      win.webContents.send('claude:update', states)
+      if (!win.isDestroyed()) {
+        try { win.webContents.send('claude:update', states) } catch {}
+      }
     })
   }, 1000)
+
+  // 退出时停止轮询
+  app.on('before-quit', () => { clearInterval(pollTimer) })
 }

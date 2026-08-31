@@ -27,6 +27,7 @@ export interface Workspace {
     title: string
     updatedAt: number
     messageCount: number
+    agentVariant?: string
   }
 }
 
@@ -41,6 +42,12 @@ export interface PaneInfo {
   cwd: string
   type: 'terminal' | 'browser'
   url?: string
+  /**
+   * V6-2：滚动缓冲的持久化键。
+   * 形如 `<workspaceUuid>-<序号>` —— 不能用 paneId，因为它是进程内自增的，
+   * 重启后会重新分配，用旧 paneId 匹配缓冲必然错位。
+   */
+  bufferKey?: string
 }
 
 export interface Notification {
@@ -73,8 +80,18 @@ export default function App() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState(initialWs.id)
   const [sidebarVisible, setSidebarVisible] = useState(true)
   const [notifications, setNotifications] = useState<Notification[]>([])
+  // V6-4：供 Ctrl+K 在闭包外读取最新通知列表
+  const notificationsRef = useRef(notifications)
+  useEffect(() => { notificationsRef.current = notifications }, [notifications])
   const [notifPanelOpen, setNotifPanelOpen] = useState(false)
   const [panes, setPanes] = useState<Map<number, PaneInfo>>(new Map([[initialPane.id, initialPane]]))
+  // V6-2：供缓冲落盘的定时器在闭包外读取最新 panes（避免把 panes 放进 effect 依赖导致反复重建定时器）
+  const panesRef = useRef(panes)
+  useEffect(() => { panesRef.current = panes }, [panes])
+  // V6-4：pane 级未读标记（哪个 pane 里的 agent 在等你）
+  const [unreadPanes, setUnreadPanes] = useState<Set<number>>(new Set())
+  const unreadPanesRef = useRef(unreadPanes)
+  useEffect(() => { unreadPanesRef.current = unreadPanes }, [unreadPanes])
   const [rightPaneType, setRightPaneType] = useState<RightPaneType>(null)
   const [selectedFile, setSelectedFile] = useState<string>('')
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -142,11 +159,15 @@ export default function App() {
         restoredWs.push(ws)
         // 为每个 leaf pane 创建 PaneInfo
         const leafIds = collectLeafPaneIds(ws.splits)
-        for (const pid of leafIds) {
+        leafIds.forEach((pid, idx) => {
           if (!restoredPanes.has(pid)) {
-            restoredPanes.set(pid, { id: pid, ptyId: null, title: 'PowerShell', cwd: saved.cwd || '', type: 'terminal' })
+            restoredPanes.set(pid, {
+              id: pid, ptyId: null, title: 'PowerShell', cwd: saved.cwd || '', type: 'terminal',
+              // V6-2：按 uuid + 布局序号生成稳定键，重启后能对上同一个 pane 的历史输出
+              bufferKey: makeBufferKey(ws.uuid, idx),
+            })
           }
-        }
+        })
       }
       // Advance nextPaneId past all restored IDs to prevent future collision when splitting
       if (restoredPanes.size > 0) {
@@ -189,6 +210,100 @@ export default function App() {
   const workspacesRef = useRef(workspaces)
   useEffect(() => { workspacesRef.current = workspaces }, [workspaces])
 
+  // ─── V6-2：滚动缓冲定期落盘 + 退出前 flush ───
+  // 让"关闭 ttmux 后重启，终端历史仍在"真正成立（此前只存了 cwd 与布局）。
+  useEffect(() => {
+    const api = (window as any).ttmux
+    if (!api?.session?.saveBuffer) return
+
+    const flushAll = () => {
+      // TerminalPane 把各自的 serialize 结果挂在这个全局表上（见 TerminalPane 的 exportBuffer）
+      const table = (window as any).__ttmuxBuffers as Map<number, () => string> | undefined
+      if (!table || table.size === 0) return
+      const paneMap = panesRef.current
+      for (const [paneId, getContent] of table) {
+        const info = paneMap.get(paneId)
+        if (!info?.bufferKey) continue
+        try {
+          const content = getContent()
+          if (content) api.session.saveBuffer(info.bufferKey, content)
+        } catch {}
+      }
+    }
+
+    // 30s 周期落盘：足够降低丢失窗口，又不至于频繁写盘
+    const timer = setInterval(flushAll, 30000)
+    // 退出前再存一次（beforeunload 里同步发起 invoke，主进程侧是同步写文件）
+    const onBeforeUnload = () => flushAll()
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      flushAll()
+    }
+  }, [])
+
+  // 清理不再属于任何 workspace 的孤儿缓冲（会话恢复完成后执行一次）
+  useEffect(() => {
+    if (!sessionLoaded) return
+    const api = (window as any).ttmux
+    if (!api?.session?.pruneBuffers) return
+    const keys: string[] = []
+    for (const info of panesRef.current.values()) {
+      if (info.bufferKey) keys.push(info.bufferKey)
+    }
+    try { api.session.pruneBuffers(keys) } catch {}
+  }, [sessionLoaded])
+
+  // ─── B5：悬浮球迷你面板点击会话 → 切到该 pane 所属 workspace 并聚焦 ───
+  useEffect(() => {
+    const api = (window as any).ttmux
+    if (!api?.onFocusPane) return
+    const unsub = api.onFocusPane((paneId: number) => {
+      const list = workspacesRef.current
+      const target = list.find(ws => collectLeafPaneIds(ws.splits).includes(paneId))
+      if (!target) return
+      setActiveWorkspaceId(target.id)
+      setWorkspaces(prev => prev.map(ws =>
+        ws.id === target.id ? { ...ws, activePaneId: paneId } : ws
+      ))
+    })
+    return () => { try { unsub?.() } catch {} }
+  }, [])
+
+  // ─── T5：git 分支回传（Sidebar 的 ws.gitBranch 此前无任何赋值处，是死 UI）───
+  // 直接用已有的 fs:gitBranch IPC，而非依赖 claudeMonitor 的 hook 数据
+  //（后者只在 agent 运行时才有值，agent 未启动时分支就不显示了）
+  useEffect(() => {
+    if (!window.ttmux?.fs?.gitBranch) return
+    let cancelled = false
+
+    const syncBranches = async () => {
+      const list = workspacesRef.current
+      const updates: Array<{ wsId: number; branch: string }> = []
+      for (const ws of list) {
+        if (!ws.cwd) continue
+        try {
+          const branch = await window.ttmux.fs.gitBranch(ws.cwd)
+          // 非 git 仓库返回空串；与当前值不同才记录，避免无意义 re-render
+          if (!cancelled && (branch || '') !== (ws.gitBranch || '')) {
+            updates.push({ wsId: ws.id, branch: branch || '' })
+          }
+        } catch {}
+      }
+      if (cancelled || updates.length === 0) return
+      setWorkspaces(prev => prev.map(ws => {
+        const hit = updates.find(u => u.wsId === ws.id)
+        return hit ? { ...ws, gitBranch: hit.branch || undefined } : ws
+      }))
+    }
+
+    syncBranches()
+    // 5s 轮询：用户 git checkout 后侧栏能自动跟上（fs:gitBranch 有 3s 超时保护）
+    const timer = setInterval(syncBranches, 5000)
+    return () => { cancelled = true; clearInterval(timer) }
+  }, [])
+
   const tryResumeWs = useCallback(async (paneId: number) => {
     const ptyId = readyPtysRef.current.get(paneId)
     if (ptyId == null) return
@@ -197,9 +312,14 @@ export default function App() {
     if (resumedWsRef.current.has(ws.id)) return
     resumedWsRef.current.add(ws.id)
 
-    // 幂等检测
+    // 确定 agent 命令名 — 根据 lastSession 的 agentVariant 或 defaultAgent
+    const agentVariant = (ws.lastSession as any)?.agentVariant || defaultAgent
+    const isCodex = agentVariant.includes('codex')
+
+    // 幂等检测：检查对应 agent 是否已在运行
     try {
-      const isRunning = await window.ttmux.pty.isProcessRunning(ptyId, 'claude')
+      const processName = isCodex ? 'codex' : 'claude'
+      const isRunning = await window.ttmux.pty.isProcessRunning(ptyId, processName)
       if (isRunning) return
     } catch {}
 
@@ -211,7 +331,8 @@ export default function App() {
     const cdCmd = isWindows ? `cd /d "${ws.cwd}"\r` : `cd "${ws.cwd}"\r`
     window.ttmux.pty.write(ptyId, cdCmd)
     setTimeout(() => {
-      window.ttmux.pty.write(ptyId, `claude-internal --resume ${ws.lastSession!.sessionId}\r`)
+      const resumeCmd = `${agentVariant} --resume ${ws.lastSession!.sessionId}\r`
+      window.ttmux.pty.write(ptyId, resumeCmd)
     }, 300)
   }, [])
 
@@ -283,7 +404,10 @@ export default function App() {
     setShowNewWsDialog(false)
     const name = customName?.trim() || `Workspace ${workspaces.length + 1}`
     const ws = createWorkspace(name)
-    const pane: PaneInfo = { id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal' }
+    const pane: PaneInfo = {
+      id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal',
+      bufferKey: makeBufferKey(ws.uuid, 0),
+    }
     setPanes(prev => new Map(prev).set(pane.id, pane))
     setWorkspaces(prev => [...prev, ws])
     setActiveWorkspaceId(ws.id)
@@ -322,6 +446,38 @@ export default function App() {
       return { ...ws, splits: splitNodeAt(ws.splits, sourcePaneId, direction, paneId), activePaneId: paneId }
     }))
   }, [activeWorkspaceId])
+
+  // ─── V6-2：布局变化后同步各 pane 的 bufferKey ───
+  // 分屏/关闭 pane 都会改变 leaf 的顺序，key 必须按当前布局重算，
+  // 否则新增 pane 没有 key（不持久化），或不同 pane 抢用同一个 key。
+  useEffect(() => {
+    const assignments = new Map<number, string>()
+    for (const ws of workspaces) {
+      collectLeafPaneIds(ws.splits).forEach((pid, idx) => {
+        assignments.set(pid, makeBufferKey(ws.uuid, idx))
+      })
+    }
+    if (assignments.size === 0) return
+    setPanes(prev => {
+      let changed = false
+      const next = new Map(prev)
+      for (const [pid, key] of assignments) {
+        const info = next.get(pid)
+        if (info && info.bufferKey !== key) {
+          next.set(pid, { ...info, bufferKey: key })
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [workspaces])
+
+  // T4：拖拽分隔条调整分屏比例（session 持久化由 workspaces 变化的 effect 自动处理）
+  const updateSplitRatio = useCallback((wsId: number, path: string, ratio: number) => {
+    setWorkspaces(prev => prev.map(ws =>
+      ws.id === wsId ? { ...ws, splits: setRatioAtPath(ws.splits, path, ratio) } : ws
+    ))
+  }, [])
 
   // 关闭指定 pane（如果是最后一个则不允许关闭）
   const closePaneById = useCallback((paneId: number) => {
@@ -404,8 +560,44 @@ export default function App() {
     setWorkspaces(prev => prev.map(ws =>
       ws.id === workspaceId ? { ...ws, unread: true, notification: body } : ws
     ))
+    // V6-4：pane 级未读标记（对齐 cmux 的通知环）。
+    // 原先只有 workspace 级 unread，分屏后无法看出是哪个 pane 在等你。
+    setUnreadPanes(prev => {
+      if (prev.has(paneId)) return prev
+      const next = new Set(prev)
+      next.add(paneId)
+      return next
+    })
     // 触发系统 Toast
     window.ttmux?.notify?.toast(title, body)
+  }, [])
+
+  // V6-4：Ctrl+K 跳到最近一个未读 pane
+  const jumpToNextUnread = useCallback(() => {
+    if (unreadPanesRef.current.size === 0) return
+    // 从通知列表里找最新的、且仍标记未读的 pane
+    const target = notificationsRef.current.find(n => unreadPanesRef.current.has(n.paneId))
+    const paneId = target?.paneId ?? Array.from(unreadPanesRef.current)[0]
+    if (paneId == null) return
+    const ws = workspacesRef.current.find(w => collectLeafPaneIds(w.splits).includes(paneId))
+    if (!ws) {
+      // pane 已不存在（workspace 被关掉），清掉这个残留标记
+      setUnreadPanes(prev => {
+        const next = new Set(prev)
+        next.delete(paneId)
+        return next
+      })
+      return
+    }
+    setActiveWorkspaceId(ws.id)
+    setWorkspaces(prev => prev.map(w =>
+      w.id === ws.id ? { ...w, activePaneId: paneId, unread: false } : w
+    ))
+    setUnreadPanes(prev => {
+      const next = new Set(prev)
+      next.delete(paneId)
+      return next
+    })
   }, [])
 
   // ─── 切换右侧面板 ───
@@ -422,9 +614,18 @@ export default function App() {
     'ctrl+shift+i': () => setNotifPanelOpen(v => !v),
     'ctrl+shift+w': () => closeWorkspace(activeWorkspaceId),
     'ctrl+shift+f': () => toggleRightPane('files'),
-    'ctrl+shift+g': () => toggleRightPane('diff'),
+    'ctrl+shift+g': () => toggleRightPane('git'),
     'ctrl+shift+v': () => toggleRightPane('vault'),
+    'ctrl+shift+k': () => toggleRightPane('kanban'),
+    'ctrl+shift+u': () => toggleRightPane('usage'),
+    'ctrl+shift+m': () => toggleRightPane('memory'),
+    'ctrl+shift+l': () => toggleRightPane('prompts'),
     'ctrl+shift+p': () => setPaletteOpen(true),
+    // V6-4：跳到最近一个未读 pane（Next unread）。
+    // 键位选择说明：Ctrl+K 是 bash/readline 的"删除到行尾"，不能全局拦截；
+    // Ctrl+Shift+K 已被 kanban 面板占用（同一对象里重复键会静默覆盖）；
+    // 故用 Ctrl+Shift+N。
+    'ctrl+shift+n': jumpToNextUnread,
     'ctrl+,': () => setSettingsOpen(true),
     'ctrl+w': () => setShowWsSwitcher(true),
     'ctrl+1': () => workspaces[0] && setActiveWorkspaceId(workspaces[0].id),
@@ -556,7 +757,7 @@ export default function App() {
     offs.push(menu.on('menu:command-palette', () => setPaletteOpen(true)))
     offs.push(menu.on('menu:toggle-sidebar', () => setSidebarVisible(v => !v)))
     offs.push(menu.on('menu:toggle-files', () => toggleRightPane('files')))
-    offs.push(menu.on('menu:toggle-diff', () => toggleRightPane('diff')))
+    offs.push(menu.on('menu:toggle-diff', () => toggleRightPane('git')))
     offs.push(menu.on('menu:toggle-vault', () => toggleRightPane('vault')))
     return () => { offs.forEach(fn => { try { fn() } catch {} }) }
   }, [activeWorkspaceId, addWorkspace, splitPane, workspaces, panes, defaultAgent])
@@ -618,6 +819,7 @@ export default function App() {
           type={rightPaneType}
           cwd={activeWorkspace.cwd || ''}
           selectedFile={selectedFile}
+          activePaneId={activeWorkspace.activePaneId}
           onSelectFile={handleFileSelect}
           onChangeType={setRightPaneType}
           onClearSelectedFile={() => setSelectedFile('')}
@@ -640,6 +842,16 @@ export default function App() {
             }
           }}
           onResumeSession={handleResumeSession}
+          onPromptInject={(text) => {
+            // 注入 prompt 到当前活跃终端，支持模板变量替换
+            const pane = panes.get(activeWorkspace.activePaneId)
+            if (pane?.ptyId != null) {
+              const resolved = text
+                .replace(/\{\{cwd\}\}/g, activeWorkspace.cwd || '')
+                .replace(/\{\{file\}\}/g, selectedFile || '')
+              window.ttmux?.pty?.write(pane.ptyId, resolved)
+            }
+          }}
         />
 
         <div className="flex-1 h-full overflow-hidden relative">
@@ -660,6 +872,13 @@ export default function App() {
                   setWorkspaces(prev => prev.map(w =>
                     w.id === ws.id ? { ...w, activePaneId: paneId } : w
                   ))
+                  // V6-4：用户点进该 pane 视为已读，撤掉通知环
+                  setUnreadPanes(prev => {
+                    if (!prev.has(paneId)) return prev
+                    const next = new Set(prev)
+                    next.delete(paneId)
+                    return next
+                  })
                 }}
                 onNotification={(paneId, title, body, agent) => {
                   addNotification(ws.id, paneId, title, body, agent)
@@ -673,6 +892,8 @@ export default function App() {
                 onSplitPane={(paneId, dir) => {
                   if (ws.id === activeWorkspaceId) splitPaneFrom(paneId, dir)
                 }}
+                onRatioChange={(path, ratio) => updateSplitRatio(ws.id, path, ratio)}
+                unreadPanes={unreadPanes}
                 onClosePane={(paneId) => {
                   if (ws.id === activeWorkspaceId) closePaneById(paneId)
                 }}
@@ -707,7 +928,7 @@ export default function App() {
       {/* Claude 用量状态栏 */}
       <ClaudeUsageBar
         paneId={activeWorkspace.activePaneId}
-        cwd={activeWorkspace.cwd || ''}
+        cwd={panes.get(activeWorkspace.activePaneId)?.cwd || activeWorkspace.cwd || ''}
       />
 
       {/* 命令面板 */}
@@ -719,7 +940,11 @@ export default function App() {
             { id: 'split-h', label: 'Split Horizontal', shortcut: 'Ctrl+Shift+D', run: () => splitPane('horizontal') },
             { id: 'split-v', label: 'Split Vertical', shortcut: 'Ctrl+Shift+E', run: () => splitPane('vertical') },
             { id: 'files', label: 'Toggle File Tree', shortcut: 'Ctrl+Shift+F', run: () => toggleRightPane('files') },
-            { id: 'diff', label: 'Toggle Diff View', shortcut: 'Ctrl+Shift+G', run: () => toggleRightPane('diff') },
+            { id: 'git', label: 'Toggle Git Panel', shortcut: 'Ctrl+Shift+G', run: () => toggleRightPane('git') },
+            { id: 'kanban', label: 'Toggle Kanban', shortcut: 'Ctrl+Shift+K', run: () => toggleRightPane('kanban') },
+            { id: 'usage', label: 'Toggle Usage/Context Ledger', shortcut: 'Ctrl+Shift+U', run: () => toggleRightPane('usage') },
+            { id: 'memory', label: 'Toggle Memory (CLAUDE.md)', shortcut: 'Ctrl+Shift+M', run: () => toggleRightPane('memory') },
+            { id: 'prompts', label: 'Toggle Prompt Library', shortcut: 'Ctrl+Shift+L', run: () => toggleRightPane('prompts') },
             { id: 'vault', label: 'Toggle Vault (Sessions)', shortcut: 'Ctrl+Shift+V', run: () => toggleRightPane('vault') },
             { id: 'notif', label: 'Toggle Notifications', shortcut: 'Ctrl+Shift+I', run: () => setNotifPanelOpen(v => !v) },
             { id: 'settings', label: 'Open Settings', shortcut: 'Ctrl+,', run: () => setSettingsOpen(true) },
@@ -762,6 +987,32 @@ function createWorkspace(name: string, uuid?: string): Workspace {
 function collectLeafPaneIds(node: SplitNode): number[] {
   if (node.type === 'leaf') return [node.paneId]
   return [...collectLeafPaneIds(node.first), ...collectLeafPaneIds(node.second)]
+}
+
+/**
+ * V6-2：生成滚动缓冲的持久化键。
+ * uuid 里的连字符是合法字符，但主进程只放行 [A-Za-z0-9_.-]，
+ * 这里仍做一次清洗，避免异常 uuid 导致写盘被拒。
+ */
+function makeBufferKey(uuid: string, index: number): string {
+  const safe = (uuid || 'ws').replace(/[^A-Za-z0-9_.-]/g, '')
+  return `${safe}-${index}`
+}
+
+/**
+ * T4：按路径更新指定 split 节点的 ratio。
+ * path 由 SplitContainer 递归拼接：'' = 根，'f' = first 子树，'s' = second 子树。
+ * 用路径而非节点 id，是为了不改动 SplitNode 类型与 session.json 持久化格式
+ * （旧版本存的 layout 可以直接继续读）。
+ */
+function setRatioAtPath(node: SplitNode, path: string, ratio: number): SplitNode {
+  if (node.type !== 'split') return node
+  if (path === '') return { ...node, ratio }
+  const head = path[0]
+  const rest = path.slice(1)
+  if (head === 'f') return { ...node, first: setRatioAtPath(node.first, rest, ratio) }
+  if (head === 's') return { ...node, second: setRatioAtPath(node.second, rest, ratio) }
+  return node
 }
 
 function splitNodeAt(node: SplitNode, targetPaneId: number, direction: 'horizontal' | 'vertical', newPaneId: number): SplitNode {

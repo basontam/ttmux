@@ -30,7 +30,7 @@ export default function ClaudeUsageBar({ paneId, cwd }: Props) {
 
   // bind/unbind on paneId or cwd change
   useEffect(() => {
-    if (paneId == null || !cwd) {
+    if (paneId == null) {
       setState(null)
       return
     }
@@ -52,7 +52,8 @@ export default function ClaudeUsageBar({ paneId, cwd }: Props) {
         setState(states[paneId])
       }
     }
-    window.ttmux.claude.onUpdate(handler)
+    const unsub = window.ttmux.claude.onUpdate(handler)
+    return unsub
   }, [paneId])
 
   if (!state || !state.sessionId) {

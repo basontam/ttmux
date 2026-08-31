@@ -10,8 +10,8 @@ declare global {
         resize: (id: number, cols: number, rows: number) => Promise<void>
         kill: (id: number) => Promise<void>
         isProcessRunning: (id: number, processName: string) => Promise<boolean>
-        onData: (cb: (id: number, data: string) => void) => void
-        onExit: (cb: (id: number, exitCode: number) => void) => void
+        onData: (cb: (id: number, data: string) => void) => () => void
+        onExit: (cb: (id: number, exitCode: number) => void) => () => void
       }
       window: {
         minimize: () => void
@@ -26,6 +26,14 @@ declare global {
         gitDiff: (cwd: string) => Promise<string>
         gitStatus: (cwd: string) => Promise<string>
         gitBranch: (cwd: string) => Promise<string>
+        gitLog: (cwd: string, count?: number) => Promise<{ hash: string; short: string; message: string; author: string; time: string }[]>
+        gitBranchList: (cwd: string) => Promise<{ name: string; current: boolean }[]>
+        gitAdd: (cwd: string, files: string[]) => Promise<true | { error: string }>
+        gitCommit: (cwd: string, message: string) => Promise<true | { error: string }>
+        gitPush: (cwd: string) => Promise<{ ok: boolean; output?: string; error?: string }>
+        gitPull: (cwd: string) => Promise<{ ok: boolean; output?: string; error?: string }>
+        readMemory: (cwd: string) => Promise<{ type: string; path: string; content: string }[]>
+        writeMemory: (filePath: string, content: string) => Promise<true | { error: string }>
         home: () => Promise<string>
         pickDir: () => Promise<string | null>
       }
@@ -35,39 +43,52 @@ declare global {
       }
       notify: {
         toast: (title: string, body: string) => Promise<void>
+        agentNeedsAttention: (info: { agent: string; tool: string; message: string }) => Promise<void>
       }
       session: {
         save: (data: any) => Promise<void>
         load: () => Promise<any>
+        saveBuffer?: (key: string, content: string) => Promise<boolean>
+        loadBuffer?: (key: string) => Promise<string | null>
+        pruneBuffers?: (validKeys: string[]) => Promise<void>
       }
       config: {
         load: () => Promise<any>
         save: (config: any) => Promise<void>
         path: () => Promise<string>
       }
+      memories: {
+        load: (cwd?: string) => Promise<any[]>
+        save: (memories: any[], cwd?: string) => Promise<void>
+      }
+      prompts: {
+        load: () => Promise<any[]>
+        save: (prompts: any[]) => Promise<void>
+      }
       socket: {
-        onRequest: (cb: (req: { id: number; action: string; params: any }) => void) => void
+        onRequest: (cb: (req: { id: number; action: string; params: any }) => void) => () => void
         respond: (id: number, result: any) => void
-        onNotify: (cb: (params: any) => void) => void
+        onNotify: (cb: (params: any) => void) => () => void
       }
       claude: {
         bind: (paneId: number, cwd: string) => Promise<void>
         unbind: (paneId: number) => Promise<void>
         state: (paneId: number) => Promise<any>
         rescan: (paneId: number) => Promise<void>
-        onUpdate: (cb: (states: Record<number, any>) => void) => void
+        usageHistory: (paneId: number) => Promise<any[]>
+        onUpdate: (cb: (states: Record<number, any>) => void) => () => void
       }
       vault: {
         scan: () => Promise<any[]>
         readSession: (filePath: string) => Promise<string>
-        findSessionByCwd: (cwd: string) => Promise<{ sessionId: string; title: string; updatedAt: number; messageCount: number } | null>
+        findSessionByCwd: (cwd: string) => Promise<{ sessionId: string; title: string; updatedAt: number; messageCount: number; agentVariant?: string } | null>
       }
       url: {
         detect: (paneId: number, text: string) => Promise<any>
         openExternal: (url: string) => Promise<void>
       }
       browser: {
-        onOpenTab: (cb: (url: string) => void) => void
+        onOpenTab: (cb: (url: string) => void) => () => void
       }
       completion: {
         getCommands: () => Promise<string[]>
@@ -84,10 +105,10 @@ declare global {
         check: () => Promise<{ status: string; version?: string; message?: string }>
         download: () => Promise<{ success: boolean; error?: string }>
         install: () => Promise<void>
-        onAvailable: (cb: (info: { version: string; releaseNotes: string; releaseDate: string }) => void) => void
-        onProgress: (cb: (data: { percent: number }) => void) => void
-        onDownloaded: (cb: (data: { path: string; version: string }) => void) => void
-        onError: (cb: (data: { message: string }) => void) => void
+        onAvailable: (cb: (info: { version: string; releaseNotes: string; releaseDate: string }) => void) => () => void
+        onProgress: (cb: (data: { percent: number }) => void) => () => void
+        onDownloaded: (cb: (data: { path: string; version: string }) => void) => () => void
+        onError: (cb: (data: { message: string }) => void) => () => void
       }
     }
   }

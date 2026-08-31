@@ -2,7 +2,7 @@
 // 支持：Claude Code, OpenCode, Codex, Gemini, Copilot
 import { ipcMain } from 'electron'
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
-import { join } from 'path'
+import { join, resolve, normalize, sep } from 'path'
 import { homedir } from 'os'
 
 export interface VaultSession {
@@ -165,13 +165,19 @@ function scanCodexSessions(): VaultSession[] {
         try {
           const st = statSync(fp)
           if (!st.isFile() || st.size === 0) continue
+          // 从文件名中提取 session UUID（rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl）
+          const fileName = (f as string).split(/[\\/]/).pop() || ''
+          const uuidMatch = fileName.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/)
+          const sessionId = uuidMatch ? uuidMatch[1] : fileName.replace(/\.(jsonl?|json)$/, '').replace(/[\\/]/g, '_')
+          // 尝试读取 cwd
+          const sessionCwd = readCodexSessionCwdFromFile(fp)
           sessions.push({
             agent: 'codex',
             agentDisplay: variant === 'codex-internal' ? 'Codex Internal' : 'Codex',
             agentVariant: variant,
-            sessionId: (f as string).replace(/\.(jsonl?|json)$/, '').replace(/[\\/]/g, '_'),
+            sessionId,
             filePath: fp,
-            cwd: '',
+            cwd: sessionCwd,
             title: readFirstUserMessage(fp),
             createdAt: st.birthtimeMs || st.mtimeMs,
             updatedAt: st.mtimeMs,
@@ -227,29 +233,73 @@ export function setupVaultIPC() {
 
   // 读取某个 session 的全部消息（用于详情查看）
   ipcMain.handle('vault:readSession', (_event, filePath: string) => {
+    // H-5: 只允许读取已知 agent 会话目录下的文件，防止任意路径读取
+    const allowedBases = [
+      join(HOME, '.claude', 'projects'),
+      join(HOME, '.claude-internal', 'projects'),
+      join(HOME, '.opencode', 'sessions'),
+      join(HOME, '.codex', 'sessions'),
+      join(HOME, '.codex-internal', 'sessions'),
+      join(HOME, '.gemini', 'history'),
+    ]
+    const resolved = normalize(resolve(filePath))
+    const isAllowed = allowedBases.some(base => {
+      const normalBase = normalize(base)
+      return resolved.startsWith(normalBase + sep)
+    })
+    if (!isAllowed) return 'Error: access denied'
     try {
-      return readFileSync(filePath, 'utf-8')
+      return readFileSync(resolved, 'utf-8')
     } catch (e: any) {
       return `Error: ${e.message}`
     }
   })
 
-  // 按 cwd 查找最近的 claude-internal 会话（用于 workspace 自动关联）
+  // 按 cwd 查找最近的会话（Claude + Codex）（用于 workspace 自动关联）
   ipcMain.handle('vault:findSessionByCwd', (_event, cwd: string) => {
     if (!cwd) return null
     const normalizedCwd = cwd.replace(/[\\/]+$/, '').toLowerCase()
-    const sessions = scanClaudeSessions()
-    // 按 cwd 匹配 + updatedAt 倒序取最新
-    const matching = sessions
+
+    // 搜索 Claude 会话
+    const claudeSessions = scanClaudeSessions()
       .filter(s => s.cwd.replace(/[\\/]+$/, '').toLowerCase() === normalizedCwd)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-    if (matching.length === 0) return null
-    const best = matching[0]
+
+    // 搜索 Codex 会话（需从文件内容获取 cwd）
+    const codexSessions = scanCodexSessions()
+      .filter(s => {
+        // Codex sessions 的 cwd 可能从文件中解析
+        if (!s.cwd) {
+          // 尝试从 session 文件读取 cwd
+          const fileCwd = readCodexSessionCwdFromFile(s.filePath)
+          if (fileCwd) s.cwd = fileCwd
+        }
+        return s.cwd.replace(/[\\/]+$/, '').toLowerCase() === normalizedCwd
+      })
+
+    const all = [...claudeSessions, ...codexSessions].sort((a, b) => b.updatedAt - a.updatedAt)
+    if (all.length === 0) return null
+    const best = all[0]
     return {
       sessionId: best.sessionId,
       title: best.title,
       updatedAt: best.updatedAt,
       messageCount: best.messageCount,
+      agentVariant: best.agentVariant || null,
     }
   })
+}
+
+// 从 Codex session JSONL 读取 cwd（session_meta 在第一行）
+function readCodexSessionCwdFromFile(filePath: string): string {
+  try {
+    const content = readFileSync(filePath, 'utf-8')
+    const firstLine = content.split('\n')[0]
+    if (firstLine) {
+      const obj = JSON.parse(firstLine)
+      if (obj.type === 'session_meta' && obj.payload?.cwd) {
+        return obj.payload.cwd
+      }
+    }
+  } catch {}
+  return ''
 }

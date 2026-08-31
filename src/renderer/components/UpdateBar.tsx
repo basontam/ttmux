@@ -18,24 +18,31 @@ export default function UpdateBar() {
   useEffect(() => {
     if (!window.ttmux?.updater) return
 
-    window.ttmux.updater.onAvailable((updateInfo) => {
+    const unsubAvailable = window.ttmux.updater.onAvailable((updateInfo) => {
       setInfo(updateInfo)
       setState('available')
       setDismissed(false)
     })
 
-    window.ttmux.updater.onProgress((data) => {
+    const unsubProgress = window.ttmux.updater.onProgress((data) => {
       setProgress(data.percent)
     })
 
-    window.ttmux.updater.onDownloaded(() => {
+    const unsubDownloaded = window.ttmux.updater.onDownloaded(() => {
       setState('downloaded')
     })
 
-    window.ttmux.updater.onError((data) => {
+    const unsubError = window.ttmux.updater.onError((data) => {
       setState('error')
       setError(data.message)
     })
+
+    return () => {
+      unsubAvailable()
+      unsubProgress()
+      unsubDownloaded()
+      unsubError()
+    }
   }, [])
 
   const handleUpdate = async () => {

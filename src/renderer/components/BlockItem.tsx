@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useState } from 'react'
 import type { Block } from '../utils/promptDetector'
 
 interface Props {
@@ -9,9 +9,20 @@ export default function BlockItem({ block }: Props) {
   const duration = block.endTime
     ? formatDuration(block.endTime - block.startTime)
     : '...'
+  const [copied, setCopied] = useState<'' | 'output' | 'cmd'>('')
+
+  const flash = (which: 'output' | 'cmd') => {
+    setCopied(which)
+    setTimeout(() => setCopied(''), 1200)
+  }
 
   const copyOutput = () => {
-    navigator.clipboard.writeText(block.output)
+    navigator.clipboard.writeText(stripAnsi(block.output)).then(() => flash('output')).catch(() => {})
+  }
+
+  // T2：原「More options」是无行为的空按钮，实现为复制命令本身
+  const copyCommand = () => {
+    navigator.clipboard.writeText(block.command).then(() => flash('cmd')).catch(() => {})
   }
 
   return (
@@ -24,6 +35,11 @@ export default function BlockItem({ block }: Props) {
           </svg>
           <span>{block.cwd}</span>
           <span className="text-text-placeholder">({duration})</span>
+          {copied && (
+            <span className="text-accent-green">
+              {copied === 'output' ? '✓ output copied' : '✓ command copied'}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -37,11 +53,13 @@ export default function BlockItem({ block }: Props) {
             </svg>
           </button>
           <button
+            onClick={copyCommand}
             className="p-1 rounded hover:bg-sidebar-hover text-text-placeholder hover:text-text-primary transition-colors"
-            title="More options"
+            title="Copy command"
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="4 17 10 11 4 5" />
+              <line x1="12" y1="19" x2="20" y2="19" />
             </svg>
           </button>
         </div>

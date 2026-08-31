@@ -215,12 +215,50 @@ export function buildAppMenu() {
       label: 'Help',
       submenu: [
         {
+          // T8：原先两项都指向 'https://github.com/' 占位地址，点了只会打开 GitHub 首页。
+          // 改为打开随包分发的 README.md。
           label: 'ttmux Documentation',
-          click: () => shell.openExternal('https://github.com/'),
+          click: () => {
+            const candidates = [
+              path.join(app.getAppPath(), 'README.md'),
+              path.join(process.resourcesPath || '', 'README.md'),
+              path.join(app.getAppPath(), '..', 'README.md'),
+            ]
+            const found = candidates.find(p => { try { return fs.existsSync(p) } catch { return false } })
+            if (found) {
+              // 打包后 README 位于 app.asar 内部：fs 能读，但 shell.openPath 无法打开
+              // （操作系统看不到 asar 内的虚拟路径）。先复制到临时目录再打开。
+              if (found.includes('.asar')) {
+                try {
+                  const tmp = path.join(app.getPath('temp'), 'ttmux-README.md')
+                  fs.writeFileSync(tmp, fs.readFileSync(found))
+                  shell.openPath(tmp)
+                } catch {
+                  shell.openPath(path.dirname(found.split('.asar')[0]))
+                }
+              } else {
+                shell.openPath(found)
+              }
+            } else {
+              const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0]
+              if (win) {
+                dialog.showMessageBox(win, {
+                  type: 'info',
+                  title: 'Documentation',
+                  message: '未找到本地文档',
+                  detail: '文档位于项目源码目录的 README.md / DEVELOPMENT.md。',
+                  buttons: ['OK'],
+                })
+              }
+            }
+          },
         },
         {
-          label: 'Report an Issue',
-          click: () => shell.openExternal('https://github.com/'),
+          label: 'Open Config Folder',
+          click: () => {
+            // 比"Report an Issue"占位链接实用：直接打开配置目录便于排查与备份
+            shell.openPath(path.join(os.homedir(), '.ttmux'))
+          },
         },
         { type: 'separator' },
         {

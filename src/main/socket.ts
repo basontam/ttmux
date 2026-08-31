@@ -1,6 +1,7 @@
 // Named Pipe IPC 服务器 — 让外部 CLI 与主进程通信
 import { createServer, Server, Socket } from 'net'
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, app } from 'electron'
+import { mlog } from './log'
 
 const PIPE_NAME = '\\\\.\\pipe\\ttmux'
 
@@ -24,7 +25,7 @@ export function startSocketServer(getMainWindow: () => BrowserWindow | null) {
   if (server) return
 
   server = createServer((socket: Socket) => {
-    console.log('[Socket] Client connected')
+    mlog('Socket', 'Client connected')
     let buffer = ''
 
     socket.on('data', (data) => {
@@ -54,12 +55,12 @@ export function startSocketServer(getMainWindow: () => BrowserWindow | null) {
     })
 
     socket.on('end', () => {
-      console.log('[Socket] Client disconnected')
+      mlog('Socket', 'Client disconnected')
     })
   })
 
   server.listen(PIPE_NAME, () => {
-    console.log(`[Socket] Listening on ${PIPE_NAME}`)
+    mlog('Socket', `Listening on ${PIPE_NAME}`)
   })
 
   server.on('error', (err) => {
@@ -122,7 +123,9 @@ function handleRequest(req: SocketRequest, socket: Socket, win: BrowserWindow | 
 
     case 'info':
       respond({
-        version: process.env.npm_package_version || '0.1.0',
+        // T8：原用 process.env.npm_package_version —— 只在 npm 脚本环境下有值，
+        // 打包后恒为 fallback '0.1.0'，导致 CLI 报告的版本永远是错的
+        version: app.getVersion(),
         platform: process.platform,
         pid: process.pid,
         windowCount: BrowserWindow.getAllWindows().length,

@@ -61,22 +61,26 @@ export const themes: Record<string, { ui: ThemeColors; xterm: XtermThemeColors }
       cursor: '#111111',
       cursorAccent: '#ffffff',
       selectionBackground: 'rgba(0, 194, 255, 0.15)',
-      black: '#212121',
-      red: '#c30771',
-      green: '#10a778',
-      yellow: '#a89c14',
-      blue: '#008ec4',
-      magenta: '#523c79',
-      cyan: '#20a5ba',
-      white: '#e0e0e0',
-      brightBlack: '#212121',
-      brightRed: '#fb007a',
-      brightGreen: '#5fd7af',
-      brightYellow: '#f3e430',
-      brightBlue: '#20bbfc',
-      brightMagenta: '#6855de',
-      brightCyan: '#4fb8cc',
-      brightWhite: '#f1f1f1',
+      // 浅色主题的 ANSI 调色板：全部按「白底可读」调过。
+      // 原先 yellow=#a89c14、white=#e0e0e0 这类亮色系在白底上几乎看不清 ——
+      // PSReadLine 正是用 yellow 画命令名、用灰色画 ghost 建议，
+      // 结果就是命令和补全提示都糊在背景里。
+      black: '#1a1a1a',
+      red: '#c02828',
+      green: '#0a7f52',
+      yellow: '#8a5a00',      // 暗琥珀：白底上清晰，仍保留"命令名"的语义色
+      blue: '#0060b0',
+      magenta: '#8b2f8b',
+      cyan: '#0f7c8c',
+      white: '#4a4a4a',       // 白底下不能真用白色，改为中灰（多数 CLI 用它当正文色）
+      brightBlack: '#5c5c5c', // ghost/次要文本：够深才看得清
+      brightRed: '#d92020',
+      brightGreen: '#0b8553',
+      brightYellow: '#9c6500',
+      brightBlue: '#0072d6',
+      brightMagenta: '#a03aa0',
+      brightCyan: '#0d7180',
+      brightWhite: '#1a1a1a', // 常被用作"高亮正文"，白底应为近黑
     },
   },
   dark: {

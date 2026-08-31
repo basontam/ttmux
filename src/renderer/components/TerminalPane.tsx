@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebglAddon } from '@xterm/addon-webgl'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { ImageAddon } from '@xterm/addon-image'
@@ -12,9 +11,12 @@ import { useTheme } from '../App'
 import { themes } from '../utils/themeConfig'
 import { BlockParser, Block } from '../utils/promptDetector'
 import BlockOverlay from './BlockOverlay'
+import SearchBar from './SearchBar'
 import TabCompletion from './TabCompletion'
 import { completionEngine } from '../utils/completionEngine'
-import { detectAgent } from '../utils/agentDetect'
+import { detectAgent, detectCodexApproval } from '../utils/agentDetect'
+import { TriggerEngine, type TriggerHit } from '../utils/triggerEngine'
+import { debug } from '../utils/debug'
 
 
 // ─── 从 xterm 当前行读取"光标前的当前输入"（prompt 之后的部分）───
@@ -66,8 +68,40 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
   const xtermRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const ptyIdRef = useRef<number | null>(null)
+  const ptyDataUnsubRef = useRef<(() => void) | null>(null)
   const [blocks, setBlocks] = useState<Block[]>([])
   const blockParserRef = useRef<BlockParser>(new BlockParser((b) => setBlocks(b)))
+  // T2：Block 视图开关（此前写死 visible={false}，功能等于不存在）
+  const [showBlocks, setShowBlocks] = useState(false)
+  // T1：搜索面板开关 + addon 引用（addon 原本是 useEffect 内局部变量，外部拿不到）
+  const [showSearch, setShowSearch] = useState(false)
+  const searchAddonRef = useRef<SearchAddon | null>(null)
+  // V6-1：Trigger 引擎 —— 输出正则匹配 → 桌宠事件 / 通知
+  const triggerEngineRef = useRef<TriggerEngine | null>(null)
+  // V6-2：磁盘缓冲只回放一次，避免 remount 时重复写入历史
+  const restoredFromDiskRef = useRef(false)
+  if (!triggerEngineRef.current) {
+    triggerEngineRef.current = new TriggerEngine((hit: TriggerHit) => {
+      debug('Trigger', hit.ruleId, hit.matched)
+      // 上报给主进程：error/done 进桌宠事件队列，notify 只发系统通知
+      try {
+        ;(window as any).ttmux?.reportTrigger?.({
+          paneId: pane.id,
+          action: hit.action,
+          ruleName: hit.ruleName,
+          line: hit.line,
+        })
+      } catch {}
+      // 服务就绪这类信息用系统通知即可，不惊动桌宠
+      if (hit.action === 'notify') {
+        onNotification?.(hit.ruleName, hit.line)
+      }
+      // V6-4：错误也点亮 pane 通知环 + 侧栏未读，便于 Ctrl+Shift+N 跳过去
+      if (hit.action === 'error') {
+        onNotification?.(hit.ruleName, hit.line)
+      }
+    })
+  }
   const [completionSuggestion, setCompletionSuggestion] = useState<string | null>(null)
   const [currentInput, setCurrentInput] = useState<string>('')
   // ref 镜像，供 keydown 闭包内同步读取最新值
@@ -75,8 +109,26 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
   const currentInputRef = useRef<string>('')
   const cycleIndexRef = useRef<number>(0)
   const lastInputForCycleRef = useRef<string>('')
-  useEffect(() => { completionSuggestionRef.current = completionSuggestion }, [completionSuggestion])
-  useEffect(() => { currentInputRef.current = currentInput }, [currentInput])
+
+  /**
+   * 同步更新 ref + state。
+   *
+   * 修复「按 Tab 补全后立刻回车无法执行」：
+   * 原实现用 useEffect 把 state 镜像到 ref，而 useEffect 在浏览器绘制后才跑。
+   * 键盘事件处理器是同步执行的，用户在「suggestion 已算出但 effect 未执行」
+   * 这段窗口里按 Tab 时，completionSuggestionRef.current 还是 null，
+   * Tab 分支条件不成立 → return true 把 Tab 透传给 shell，
+   * 于是 ghost text 仍挂着、补全没被接受，回车自然只是执行了半截命令。
+   * 直接在 setter 里同步写 ref，消除这段窗口。
+   */
+  const updateSuggestionState = (value: string | null) => {
+    completionSuggestionRef.current = value
+    setCompletionSuggestion(value)
+  }
+  const updateCurrentInputState = (value: string) => {
+    currentInputRef.current = value
+    setCurrentInput(value)
+  }
 
   useEffect(() => {
     if (!termRef.current) return
@@ -87,6 +139,10 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       lineHeight: 1.2,
       cursorBlink: true,
       cursorStyle: 'block',
+      // 对比度兜底：程序可能输出调色板之外的 24 位真彩色（PSReadLine、eza、bat 都会），
+      // 那些色值往往是按深色背景挑的，落在白底上会糊掉。
+      // xterm 会自动调整前景色直到达到该对比度，比逐个改调色板更彻底。
+      minimumContrastRatio: 4.5,   // WCAG AA 级正文标准
       theme: {
         background: themes[currentTheme].xterm.background,
         foreground: themes[currentTheme].xterm.foreground,
@@ -126,6 +182,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     const imageAddon = new ImageAddon()
     const searchAddon = new SearchAddon()
     const serializeAddon = new SerializeAddon()
+    searchAddonRef.current = searchAddon   // T1：暴露给渲染层的搜索栏使用
 
     term.loadAddon(fitAddon)
     term.loadAddon(unicode11)
@@ -141,7 +198,6 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       if (!el) return
       if (el.offsetWidth > 0 && el.offsetHeight > 0) {
         term.open(el)
-        try { term.loadAddon(new WebglAddon()) } catch {}
         postOpen()
       } else {
         // 容器不可见，等待切换到该 workspace 时 display 变为 flex → 有尺寸
@@ -150,7 +206,6 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
             if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
               ro.disconnect()
               term.open(el)
-              try { term.loadAddon(new WebglAddon()) } catch {}
               postOpen()
               break
             }
@@ -220,7 +275,8 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       // Ctrl+Shift+? 全局快捷键 — 让其冒泡到 useHotkeys 处理
       if (e.ctrlKey && e.shiftKey) {
         const k = e.key.toLowerCase()
-        if (['t', 'd', 'e', 'b', 'i', 'w', 'f', 'g', 'p'].includes(k)) {
+        // 'n' = V6-4 跳转未读 pane；其余为面板/工作区快捷键
+        if (['t', 'd', 'e', 'b', 'i', 'w', 'f', 'g', 'p', 'k', 'n'].includes(k)) {
           return false
         }
       }
@@ -231,15 +287,38 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       // 仅在 keydown 阶段处理（xterm 同时回调 keydown 和 keyup）
       if (e.type !== 'keydown') return true
 
+      // T1：Ctrl+F 打开终端内搜索。
+      // 在 xterm 的 keyEventHandler 里处理而非 window 级 useHotkeys —— 后者是
+      // capture + preventDefault，会连带拦掉其他面板输入框的 Ctrl+F。
+      // 注意：返回 false 时 xterm 不会帮我们 preventDefault（它直接 return），
+      // 所以浏览器自带的默认行为（查找栏、焦点切换等）必须自己拦。
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setShowSearch(true)
+        return false
+      }
+
+      // T2：Ctrl+Shift+O 切换 Block 视图（Output blocks，命令/输出分块列表）
+      // 注意不能用 Ctrl+Shift+B —— App.tsx:461 已占用为切换侧栏
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault()
+        setShowBlocks(v => !v)
+        return false
+      }
+
       // Shift+Tab：循环切换候选（不接受）
+      // 同样要自己 preventDefault —— Shift+Tab 是浏览器的反向焦点切换键，
+      // 不拦住就会把焦点移到上一个可聚焦元素，终端失焦。
       if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.altKey) {
-        console.log('[TabComp] Shift+Tab pressed, current input:', currentInputRef.current)
+        e.preventDefault()
+        e.stopPropagation()
+        debug('TabComp', 'Shift+Tab pressed, current input:', currentInputRef.current)
         const curInput = currentInputRef.current
         if (curInput) {
           cycleIndexRef.current += 1
           const next = completionEngine.getBestSuggestion(curInput, cycleIndexRef.current)
-          console.log('[TabComp] Cycle to index', cycleIndexRef.current, '→', next)
-          setCompletionSuggestion(next && next !== curInput ? next : null)
+          debug('TabComp', 'Cycle to index', cycleIndexRef.current, '->', next)
+          updateSuggestionState(next && next !== curInput ? next : null)
           return false
         }
         return false  // 即使没输入也吃掉 Shift+Tab，避免发送 ESC[Z
@@ -249,15 +328,36 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
         const sug = completionSuggestionRef.current
         const curInput = currentInputRef.current
-        console.log('[TabComp] Tab pressed, sug:', sug, 'input:', curInput)
+        debug('TabComp', 'Tab pressed, sug:', sug, 'input:', curInput)
         if (sug && curInput && sug.length > curInput.length && sug.toLowerCase().startsWith(curInput.toLowerCase())) {
+          // 关键：必须自己 preventDefault。
+          //
+          // xterm 的 _keyDown 第一行就是
+          //   if (customKeyEventHandler(e) === false) return false
+          // 它直接 return，内部的 cancel(e, true) —— 也就是 preventDefault ——
+          // 根本不会执行。而 Tab 是浏览器的焦点切换键，默认行为会把焦点移到
+          // 下一个可聚焦元素上：终端失焦 → 光标变空心描边 → 后续 Enter 收不到，
+          // 必须用鼠标点一下才能恢复。
+          // 之前试过在 rAF 里补 focus()，那是治标，且时序未必赶在焦点转移之后。
+          e.preventDefault()
+          e.stopPropagation()
+
           const suffix = sug.slice(curInput.length)
           const ptyId = (term as any).__ptyId
           if (ptyId != null) {
             window.ttmux.pty.write(ptyId, suffix)
           }
-          setCompletionSuggestion(null)
+          updateSuggestionState(null)
+          // 同步把 input 推进到补全后的完整命令。
+          // 否则 PTY 回显要 30ms 才回来，这期间 currentInputRef 仍是补全前的值，
+          // 紧接着的第二次 Tab 会拿过期 input 重复算出同一个 suffix、重复写入。
+          updateCurrentInputState(sug)
+          lastInputForCycleRef.current = sug
           cycleIndexRef.current = 0
+          // 兜底：若焦点仍被移走（某些输入法/无障碍场景），下一帧抢回来
+          requestAnimationFrame(() => {
+            try { if (!term.element?.contains(document.activeElement)) term.focus() } catch {}
+          })
           return false
         }
         // 没有 suggestion，让 Tab 正常传递给 shell
@@ -270,18 +370,24 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         if (cmd && cmd.trim()) {
           completionEngine.addHistory(cmd.trim())
         }
-        setCompletionSuggestion(null)
-        setCurrentInput('')
+        updateSuggestionState(null)
+        updateCurrentInputState('')
         cycleIndexRef.current = 0
       }
-
-      return true
 
       return true
     })
 
     xtermRef.current = term
     fitRef.current = fitAddon
+
+    // V6-2：把本 pane 的序列化函数登记到全局表，供 App 定期落盘。
+    // 用函数而非快照，保证落盘时拿到的是当下最新内容。
+    const bufTable: Map<number, () => string> =
+      (window as any).__ttmuxBuffers || ((window as any).__ttmuxBuffers = new Map())
+    bufTable.set(pane.id, () => {
+      try { return serializeAddon.serialize() } catch { return '' }
+    })
 
     // 延迟 fit，等容器有尺寸后再创建 PTY
     setTimeout(() => {
@@ -333,7 +439,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       // 如果 pane 已有 PTY（remount 场景），重连而非新建
       const existingPtyId = pane.ptyId
       if (existingPtyId != null) {
-        console.log(`[TerminalPane] reattach paneId=${pane.id} ptyId=${existingPtyId}`)
+        debug('TerminalPane', `reattach paneId=${pane.id} ptyId=${existingPtyId}`)
         ptyIdRef.current = existingPtyId
         ;(t as any).__ptyId = existingPtyId
 
@@ -345,8 +451,14 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         }
 
         // 重新订阅 PTY 数据
-        window.ttmux.pty.onData((ptyId, data) => {
-          if (ptyId === existingPtyId) t.write(data)
+        ptyDataUnsubRef.current = window.ttmux.pty.onData((ptyId, data) => {
+          if (ptyId === existingPtyId) {
+            t.write(data)
+            // T2：喂给 BlockParser 做命令/输出分块
+            try { blockParserRef.current.processData(data) } catch {}
+            // V6-1：喂给 Trigger 引擎做错误/完成检测
+            try { triggerEngineRef.current?.processData(data) } catch {}
+          }
         })
         t.onData((data) => { window.ttmux.pty.write(existingPtyId, data) })
         t.onResize(({ cols, rows }) => { window.ttmux.pty.resize(existingPtyId, cols, rows) })
@@ -356,22 +468,55 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         return
       }
 
-      console.log(`[TerminalPane] initPty cols=${cols} rows=${rows} cwd=${effectiveCwd || '(default)'}`)
+      debug('TerminalPane', `initPty cols=${cols} rows=${rows} cwd=${effectiveCwd || '(default)'}`)
       window.ttmux.pty.create({ cols, rows, cwd: effectiveCwd }).then(({ id }) => {
         ptyIdRef.current = id
         pane.ptyId = id
         ;(t as any).__ptyId = id
 
+        // V6-2：新建 PTY 前先回放上次运行留下的滚动缓冲（跨重启恢复历史输出）。
+        // 只在首次挂载时做 —— remount 走上面的 terminalBufferCache 分支。
+        if (pane.bufferKey && !restoredFromDiskRef.current) {
+          restoredFromDiskRef.current = true
+          window.ttmux.session?.loadBuffer?.(pane.bufferKey).then((saved: string | null) => {
+            if (!saved) return
+            // 加一条分隔提示，避免用户把历史输出误认为本次会话的实时内容
+            t.write(saved)
+            t.write('\r\n\x1b[2m──── 以上为上次会话的历史输出 ────\x1b[0m\r\n')
+          }).catch(() => {})
+        }
+
         // 广播 PTY 就绪事件（供 App.tsx 等外部逻辑监听）
         window.dispatchEvent(new CustomEvent('ttmux:pty-ready', { detail: { paneId: pane.id, ptyId: id } }))
 
         // onData 通过 ptyId 过滤，kill 旧 PTY 后旧 id 不会再有数据
-        window.ttmux.pty.onData((ptyId, data) => {
+        ptyDataUnsubRef.current = window.ttmux.pty.onData((ptyId, data) => {
           if (ptyId === id) {
             t.write(data)
+            // T2：喂给 BlockParser 做命令/输出分块（Ctrl+Shift+O 查看）
+            try { blockParserRef.current.processData(data) } catch {}
+            // V6-1：喂给 Trigger 引擎做错误/完成检测
+            try { triggerEngineRef.current?.processData(data) } catch {}
             const agent = detectAgent(data)
             if (agent) {
               onNotification?.(`${agent} is waiting`, 'Agent needs your input', agent)
+              // 非 Claude 的 agent 等待输入时，也通知悬浮球（Claude 有自己的 hook 机制）
+              if (agent !== 'Claude Code') {
+                window.ttmux?.notify?.agentNeedsAttention({
+                  agent,
+                  tool: 'Waiting for Input',
+                  message: `${agent} needs your input`,
+                })
+              }
+            }
+            // Codex 权限请求检测 → 通知悬浮球
+            const codexApproval = detectCodexApproval(data)
+            if (codexApproval) {
+              window.ttmux?.notify?.agentNeedsAttention({
+                agent: 'Codex',
+                tool: 'Permission Request',
+                message: codexApproval,
+              })
             }
           }
         })
@@ -397,7 +542,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
     // resetPty：销毁旧 PTY → 清屏 → 创建新 PTY（带可选 cwd 和启动命令）
     function resetPty(t: Terminal, cwd?: string, initCmd?: string) {
-      console.log(`[TerminalPane] resetPty paneId=${pane.id} cwd=${cwd || '(same)'} initCmd=${initCmd || '(none)'}`)
+      debug('TerminalPane', `resetPty paneId=${pane.id} cwd=${cwd || '(same)'} initCmd=${initCmd || '(none)'}`)
       // 1. 杀旧 PTY
       const oldPtyId = ptyIdRef.current
       if (oldPtyId !== null) {
@@ -487,6 +632,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
     return () => {
       ro.disconnect()
+      ptyDataUnsubRef.current?.()
       termRef.current?.removeEventListener('dragover', dragOverHandler)
       termRef.current?.removeEventListener('drop', dropHandler)
       termRef.current?.removeEventListener('contextmenu', contextMenuHandler)
@@ -497,9 +643,66 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         try {
           const content = serializeAddon.serialize()
           if (content) terminalBufferCache.set(pane.id, content)
+          // V6-2：同时落盘一次，保证「关 pane / 关应用」不丢历史
+          if (content && pane.bufferKey) {
+            window.ttmux.session?.saveBuffer?.(pane.bufferKey, content)
+          }
         } catch {}
       }
+      // V6-2：摘掉全局登记，防止 App 的定时器持有已销毁终端的引用
+      try {
+        const tbl = (window as any).__ttmuxBuffers as Map<number, () => string> | undefined
+        tbl?.delete(pane.id)
+      } catch {}
       term.dispose()
+    }
+  }, [])
+
+  // ─── T3：让设置面板里的字体/字号/行高/光标真正生效 ───
+  // 原实现把这些值写死在 Terminal 构造参数里（fontFamily: '"Cascadia Code"...'），
+  // SettingsPanel 存了配置但终端从不读取，用户改完等于没改。
+  useEffect(() => {
+    const applyConfig = (cfg: any) => {
+      const term = xtermRef.current
+      if (!term || !cfg) return
+      let changed = false
+      if (cfg.fontFamily && cfg.fontFamily !== term.options.fontFamily) {
+        term.options.fontFamily = cfg.fontFamily; changed = true
+      }
+      if (cfg.fontSize && cfg.fontSize !== term.options.fontSize) {
+        term.options.fontSize = cfg.fontSize; changed = true
+      }
+      if (cfg.lineHeight && cfg.lineHeight !== term.options.lineHeight) {
+        term.options.lineHeight = cfg.lineHeight; changed = true
+      }
+      if (cfg.cursorStyle && cfg.cursorStyle !== term.options.cursorStyle) {
+        term.options.cursorStyle = cfg.cursorStyle
+      }
+      // 字体度量变化会改变 cols/rows，必须重新 fit 并把新尺寸同步给 PTY，
+      // 否则终端换行位置与实际不符（表现为输出错行）
+      if (changed) {
+        try {
+          fitRef.current?.fit()
+          const ptyId = ptyIdRef.current
+          if (ptyId != null) {
+            window.ttmux.pty.resize(ptyId, term.cols, term.rows)
+          }
+        } catch {}
+      }
+    }
+
+    // 首次挂载：异步读配置后应用（Terminal 在同步 effect 中构造，不能 await）
+    let cancelled = false
+    window.ttmux?.config?.load?.()
+      .then((cfg: any) => { if (!cancelled) applyConfig(cfg) })
+      .catch(() => {})
+
+    // 设置面板保存后广播（SettingsPanel.tsx:73）
+    const onConfigUpdated = (e: Event) => applyConfig((e as CustomEvent).detail)
+    window.addEventListener('ttmux:config-updated', onConfigUpdated)
+    return () => {
+      cancelled = true
+      window.removeEventListener('ttmux:config-updated', onConfigUpdated)
     }
   }, [])
 
@@ -550,9 +753,9 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       const updateSuggestion = () => {
         try {
           const input = readCurrentInput(term)
-          setCurrentInput(input)
+          updateCurrentInputState(input)
           if (!input || input.length < 1) {
-            setCompletionSuggestion(null)
+            updateSuggestionState(null)
             cycleIndexRef.current = 0
             lastInputForCycleRef.current = ''
             return
@@ -563,7 +766,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
             lastInputForCycleRef.current = input
           }
           const s = completionEngine.getBestSuggestion(input, cycleIndexRef.current)
-          setCompletionSuggestion(s && s !== input ? s : null)
+          updateSuggestionState(s && s !== input ? s : null)
         } catch {}
       }
       const debounced = () => {
@@ -592,7 +795,37 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
   return (
     <div className="w-full h-full relative" style={{ minHeight: '100px' }}>
       <div ref={termRef} className="w-full h-full" />
-      <BlockOverlay blocks={blocks} visible={false} />
+      {/* T2：Block 视图（Ctrl+Shift+O 切换） */}
+      <BlockOverlay
+        blocks={blocks}
+        visible={showBlocks}
+        onClose={() => { setShowBlocks(false); xtermRef.current?.focus() }}
+      />
+      {/* T1：终端内搜索（Ctrl+F 唤起）。SearchBar 已自带输入/聚焦/Esc，此处只接线 */}
+      {showSearch && (
+        <SearchBar
+          onSearch={(query, direction) => {
+            const addon = searchAddonRef.current
+            if (!addon || !query) return
+            const opts = { decorations: {
+              matchBackground: '#ffcc0055',
+              activeMatchBackground: '#ff9900aa',
+              // 这两项是 ISearchDecorationOptions 的必填字段（右侧概览标尺颜色）
+              matchOverviewRuler: '#ffcc00',
+              activeMatchColorOverviewRuler: '#ff9900',
+            } }
+            try {
+              if (direction === 'next') addon.findNext(query, opts)
+              else addon.findPrevious(query, opts)
+            } catch {}
+          }}
+          onClose={() => {
+            setShowSearch(false)
+            try { searchAddonRef.current?.clearDecorations() } catch {}
+            xtermRef.current?.focus()
+          }}
+        />
+      )}
       <TabCompletion
         suggestion={completionSuggestion}
         input={currentInput}
@@ -628,7 +861,7 @@ async function handleSmartPaste(term: Terminal) {
         } else {
           term.paste(result.placeholder)
         }
-        console.log(`[Paste] Inserted ${result.placeholder} → ${result.path}`)
+        debug('Paste', `Inserted ${result.placeholder} -> ${result.path}`)
         return
       }
     }

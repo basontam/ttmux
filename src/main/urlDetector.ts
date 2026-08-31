@@ -80,8 +80,23 @@ export function setupUrlDetectorIPC() {
   })
 
   // 在外部浏览器打开（fallback）
+  // H-3 修复：原实现不校验协议，渲染端被攻破时可传 file:// 打开本地文件，
+  // 或用自定义 scheme 触发本机已注册的处理程序（近似任意程序启动）。
   ipcMain.handle('url:openExternal', (_event, url: string) => {
+    if (typeof url !== 'string' || url.length > 2048) return false
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      console.warn('[URL] blocked malformed url')
+      return false
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      console.warn(`[URL] blocked non-http(s) protocol: ${parsed.protocol}`)
+      return false
+    }
     shell.openExternal(url)
+    return true
   })
 }
 

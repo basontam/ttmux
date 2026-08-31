@@ -2,13 +2,12 @@
 import { app, BrowserWindow, ipcMain, shell, Notification, webContents, nativeImage } from 'electron'
 import { join } from 'path'
 import * as pty from 'node-pty'
-import { saveSession, loadSession } from './session'
+import { saveSession, loadSession, setupSessionBufferIPC } from './session'
 import { showToast } from './notify'
 import { setupSmartPaste } from './smartPaste'
-import { setupFileSystemIPC } from './filesystem'
+import { setupFileSystemIPC, refreshAllowedRoots } from './filesystem'
 import { setupConfigIPC, loadConfig } from './config'
 import { startSocketServer, stopSocketServer, handleRendererResponse } from './socket'
-import { setupSshIPC, cleanupSshConnections } from './ssh'
 import { setupCustomCommandsIPC } from './customCommands'
 import { setupClaudeTeamsIPC } from './claudeTeams'
 import { createTray, destroyTray } from './tray'
@@ -16,17 +15,23 @@ import { setupClaudeMonitorIPC } from './claudeMonitor'
 import { setupVaultIPC } from './vault'
 import { setupUrlDetectorIPC } from './urlDetector'
 import { buildAppMenu, loadRecent, addRecent, clearRecent } from './appMenu'
-import { setupAutoUpdater } from './updater'
-import { createFloatingBall, destroyFloatingBall } from './floatingBall'
+import { setupAutoUpdater, stopAutoUpdater } from './updater'
+import { createFloatingBall, destroyFloatingBall, getFloatingBallWindow } from './floatingBall'
+import { setupQuakeHotkey, teardownQuakeHotkey } from './hotkey'
+import { mlog } from './log'
 
 // 退出标志 — 区分"关闭窗口到托盘"和"真正退出"
 let isQuitting = false
 app.on('before-quit', () => {
   isQuitting = true
-  ptyProcesses.forEach(proc => proc.kill())
+  ptyProcesses.forEach(proc => { try { proc.kill() } catch {} })
   ptyProcesses.clear()
-  cleanupSshConnections()
   stopSocketServer()
+  // T8：updater.ts 导出了 stopAutoUpdater 但从未被调用，
+  // 4 小时轮询的 interval 在退出流程中不会被清理
+  stopAutoUpdater()
+  // V6-3：注销全局热键，否则残留注册会影响下次启动
+  teardownQuakeHotkey()
   destroyFloatingBall()
   destroyTray()
 })
@@ -34,6 +39,27 @@ app.on('before-quit', () => {
 // PTY 实例池
 const ptyProcesses = new Map<number, pty.IPty>()
 let nextPtyId = 1
+
+/**
+ * 主窗口的明确引用。
+ *
+ * 原先各处都用 `BrowserWindow.getAllWindows()[0]` 拿主窗，但那是按创建顺序的
+ * 第一个窗口 —— 悬浮球同样是 BrowserWindow，一旦顺序变化（主窗重建、悬浮球先
+ * 就绪等），托盘点击/全局热键就会作用到悬浮球上，表现为"点托盘没反应"。
+ */
+let mainWindow: BrowserWindow | null = null
+
+/** 返回可用的主窗；已销毁或从未创建时返回 null */
+export function getMainWindowSafe(): BrowserWindow | null {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow
+  // 兜底：从现有窗口里挑一个不是悬浮球的
+  const fb = getFloatingBallWindow()
+  const candidate = BrowserWindow.getAllWindows().find(w =>
+    !w.isDestroyed() && w !== fb
+  )
+  mainWindow = candidate || null
+  return mainWindow
+}
 
 function createWindow(): BrowserWindow {
   // 窗口图标：打包后从 extraResources，开发模式从项目 resources/
@@ -82,6 +108,12 @@ function createWindow(): BrowserWindow {
       e.preventDefault()
       win.hide()
     }
+  })
+
+  // 记录为主窗，供托盘 / 全局热键 / 悬浮球定位
+  mainWindow = win
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
   })
 
   return win
@@ -143,7 +175,7 @@ ipcMain.handle('pty:create', (_event, options: { cols: number; rows: number; cwd
   const id = nextPtyId++
   const shellPath = getDefaultShell()
   const effectiveCwd = options.cwd || process.env.USERPROFILE || process.cwd()
-  console.log(`[PTY] Creating PTY #${id}, shell: ${shellPath}, cols: ${options.cols}, rows: ${options.rows}, cwd: ${effectiveCwd}`)
+  mlog('PTY', `Creating PTY #${id}, shell: ${shellPath}, cols: ${options.cols}, rows: ${options.rows}, cwd: ${effectiveCwd}`)
 
   try {
     const proc = pty.spawn(shellPath, [], {
@@ -155,7 +187,7 @@ ipcMain.handle('pty:create', (_event, options: { cols: number; rows: number; cwd
     })
 
     ptyProcesses.set(id, proc)
-    console.log(`[PTY] #${id} spawned, PID: ${proc.pid}`)
+    mlog('PTY', `#${id} spawned, PID: ${proc.pid}`)
 
     proc.onData((data) => {
       BrowserWindow.getAllWindows().forEach(win => {
@@ -164,7 +196,7 @@ ipcMain.handle('pty:create', (_event, options: { cols: number; rows: number; cwd
     })
 
     proc.onExit(({ exitCode }) => {
-      console.log(`[PTY] #${id} exited with code ${exitCode}`)
+      mlog('PTY', `#${id} exited with code ${exitCode}`)
       BrowserWindow.getAllWindows().forEach(win => {
         win.webContents.send('pty:exit', id, exitCode)
       })
@@ -198,18 +230,31 @@ ipcMain.handle('pty:kill', (_event, id: number) => {
 
 // 检测 PTY 中是否有指定名称的子进程在运行（幂等恢复保护）
 ipcMain.handle('pty:isProcessRunning', (_event, id: number, processName: string) => {
+  // H-8: 验证 processName，防止命令注入
+  if (!processName || !/^[\w.\-]+$/.test(processName)) return false
   const proc = ptyProcesses.get(id)
   if (!proc) return false
   try {
-    // node-pty 暴露 pid，通过 tasklist/ps 检查子进程
+    // node-pty 暴露 pid，通过子进程列表检查
     const pid = proc.pid
     if (process.platform === 'win32') {
-      const { execSync } = require('child_process')
-      const output = execSync(
-        `wmic process where "ParentProcessId=${pid}" get Name /format:list`,
-        { encoding: 'utf-8', timeout: 3000 }
-      )
-      return output.toLowerCase().includes(processName.toLowerCase())
+      const { execFileSync } = require('child_process')
+      // T8：wmic 在 Windows 11 / Server 2025 已被弃用并逐步移除，
+      // 改用 PowerShell 的 CIM 查询；失败时再回退 wmic 兼容老系统。
+      try {
+        const out = execFileSync('powershell', [
+          '-NoProfile', '-NonInteractive', '-Command',
+          `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | Select-Object -ExpandProperty Name`,
+        ], { encoding: 'utf-8', timeout: 5000, windowsHide: true })
+        return (out as string).toLowerCase().includes(processName.toLowerCase())
+      } catch {
+        const { execSync } = require('child_process')
+        const output = execSync(
+          `wmic process where "ParentProcessId=${pid}" get Name /format:list`,
+          { encoding: 'utf-8', timeout: 3000 }
+        )
+        return output.toLowerCase().includes(processName.toLowerCase())
+      }
     } else {
       const { execSync } = require('child_process')
       const output = execSync(
@@ -226,9 +271,10 @@ ipcMain.handle('pty:isProcessRunning', (_event, id: number, processName: string)
 // ─── 文件系统 + 智能粘贴 ───
 
 setupFileSystemIPC()
+// V6-2：终端滚动缓冲的落盘/读取 IPC
+setupSessionBufferIPC()
 setupSmartPaste()
 setupConfigIPC()
-setupSshIPC()
 setupCustomCommandsIPC()
 setupClaudeTeamsIPC()
 setupClaudeMonitorIPC()
@@ -266,6 +312,9 @@ ipcMain.handle('notify:toast', (_event, title: string, body: string) => {
 
 ipcMain.handle('session:save', (_event, data: any) => {
   saveSession(data)
+  // workspace 增删或 cwd 变更后同步刷新路径白名单，
+  // 否则新建 workspace 的文件树/预览会被 H-1 校验拦住
+  refreshAllowedRoots()
 })
 ipcMain.handle('session:load', () => {
   return loadSession()
@@ -273,7 +322,34 @@ ipcMain.handle('session:load', () => {
 
 // ─── 应用生命周期 ───
 
+// 单实例锁 — 防止重复启动
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  // 已有实例在运行，弹窗提示后退出
+  app.whenReady().then(() => {
+    const { dialog } = require('electron')
+    dialog.showMessageBoxSync({
+      type: 'info',
+      title: 'ttmux 已在运行',
+      message: 'ttmux 已有一个实例正在运行。\n\n请在系统托盘（右下角 ↗）找到 ttmux 图标，单击即可恢复窗口。',
+      buttons: ['确定'],
+    })
+    app.exit(0)
+  })
+} else {
+  // 当第二个实例尝试启动时，恢复已有窗口
+  app.on('second-instance', () => {
+    const win = getMainWindowSafe()
+    if (win) {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+    }
+  })
+}
+
 app.whenReady().then(() => {
+  if (!gotLock) return  // 第二实例已在上面处理退出
   const win = createWindow()
 
   // 构建应用菜单 (File / Edit / View / Window / Help)
@@ -293,7 +369,8 @@ app.whenReady().then(() => {
     contents.setWindowOpenHandler(({ url }) => {
       // 把 URL 转发到宿主窗口，由 BrowserPane 新开标签
       try {
-        const host = BrowserWindow.getAllWindows()[0]
+        // 必须定位到主窗 —— 悬浮球也是 BrowserWindow，发给它这条消息会丢
+        const host = getMainWindowSafe()
         host?.webContents.send('browser:open-tab', url)
       } catch {}
       return { action: 'deny' }
@@ -301,18 +378,27 @@ app.whenReady().then(() => {
   })
 
   // 启动 Socket API 服务器（CLI 接入点）
-  startSocketServer(() => BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0])
+  // 用 getMainWindowSafe 而非 getFocusedWindow —— 悬浮球聚焦时
+  // getFocusedWindow 会返回悬浮球，CLI 命令就发错窗口了
+  startSocketServer(() => getMainWindowSafe())
 
   // 创建系统托盘
   try {
-    createTray(() => BrowserWindow.getAllWindows()[0])
+    createTray(() => getMainWindowSafe())
   } catch (e: any) {
     console.warn('Tray creation failed:', e.message)
   }
 
+  // V6-3：注册 Quake 模式全局热键（默认 Alt+Space 呼出/收回主窗）
+  try {
+    setupQuakeHotkey(() => getMainWindowSafe())
+  } catch (e: any) {
+    console.warn('Quake hotkey setup failed:', e.message)
+  }
+
   // 创建悬浮球
   try {
-    createFloatingBall(() => BrowserWindow.getAllWindows()[0])
+    createFloatingBall(() => getMainWindowSafe())
   } catch (e: any) {
     console.warn('FloatingBall creation failed:', e.message)
   }
