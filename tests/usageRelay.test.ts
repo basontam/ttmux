@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { parseRelayPayload, applyRelayPayload, buildInstallCommand, MAX_RELAY_JSON } from '../src/main/usageRelay'
+import type { RelayPayload } from '../src/main/usageRelay'
 import type { ClaudeState } from '../src/main/claudeMonitor'
 
 function emptyState(): ClaudeState {
@@ -64,6 +65,18 @@ describe('parseRelayPayload', () => {
     expect(p.todos!.length).toBe(20)
     expect(p.todos![0].content.length).toBe(80)
   })
+
+  it('ignores todos unless kind is pre_tool with tool TodoWrite', () => {
+    const todos = [{ content: 'a', status: 'pending' }]
+    const nonTodoWriteTool = parseRelayPayload(JSON.stringify({ v: 1, kind: 'pre_tool', sid: 's', host: 'h', cwd: '', ts: 0, tool: 'Bash', todos }))!
+    expect(nonTodoWriteTool.todos).toBeUndefined()
+
+    const nonPreTool = parseRelayPayload(JSON.stringify({ ...status, todos }))!
+    expect(nonPreTool.todos).toBeUndefined()
+
+    const validTodoWrite = parseRelayPayload(JSON.stringify({ v: 1, kind: 'pre_tool', sid: 's', host: 'h', cwd: '', ts: 0, tool: 'TodoWrite', todos }))!
+    expect(validTodoWrite.todos!.length).toBe(1)
+  })
 })
 
 describe('applyRelayPayload', () => {
@@ -113,6 +126,18 @@ describe('applyRelayPayload', () => {
     applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...base, kind: 'stop' }))!)
     expect(s.isWorking).toBe(false)
     expect(s.currentTool).toBeNull()
+  })
+
+  it('does not overwrite todos from a non-TodoWrite pre_tool', () => {
+    const s = emptyState()
+    s.todos = [{ content: 'keep', status: 'pending' }]
+    const p: RelayPayload = {
+      v: 1, kind: 'pre_tool', sid: 's', host: 'h', cwd: '', ts: 0,
+      tool: 'Bash', todos: [{ content: 'x', status: 'pending' }],
+    }
+    applyRelayPayload(s, p)
+    expect(s.todos).toEqual([{ content: 'keep', status: 'pending' }])
+    expect(s.currentTool).toBe('Bash')
   })
 })
 

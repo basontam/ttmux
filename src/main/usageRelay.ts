@@ -91,7 +91,7 @@ export function parseRelayPayload(json: string): RelayPayload | null {
     if (fh || sd) out.limits = limits
   }
   if (o.tool !== undefined) out.tool = cleanStr(o.tool, 64)
-  if (Array.isArray(o.todos)) {
+  if (out.kind === 'pre_tool' && out.tool === 'TodoWrite' && Array.isArray(o.todos)) {
     out.todos = o.todos
       .slice(0, 20)
       .filter((t: unknown) => t && typeof t === 'object')
@@ -141,7 +141,7 @@ export function applyRelayPayload(state: ClaudeState, p: RelayPayload): void {
       state.isWorking = true
       state.currentTool = p.tool || null
       state.toolUseCount += 1
-      if (p.todos) state.todos = p.todos
+      if (p.tool === 'TodoWrite' && p.todos) state.todos = p.todos
       break
     case 'post_tool':
       state.currentTool = null
