@@ -11,6 +11,11 @@ interface ClaudeState {
   currentTool?: string | null
   outputTokens?: number
   todos?: { content: string; status: string }[]
+  host?: string
+  rateLimits?: {
+    fiveHour?: { usedPct: number; resetsAt: number | null }
+    sevenDay?: { usedPct: number; resetsAt: number | null }
+  }
 }
 
 interface ApprovalRequest {
@@ -46,6 +51,8 @@ export default function FloatingBallApp() {
   })
   // B5：hover 迷你会话面板
   const [showSessions, setShowSessions] = useState(false)
+  // 主窗口当前活跃的 pane；悬浮球优先显示它的会话
+  const [activePaneId, setActivePaneId] = useState<number | null>(null)
   const hoverTimerRef = useRef<number | null>(null)
 
   const sloshVelocity = useRef(0)
@@ -85,6 +92,8 @@ export default function FloatingBallApp() {
     // B4：设置
     fb?.getSettings?.().then((s: BallSettings) => { if (s) setSettings(s) }).catch(() => {})
     fb?.onSettings?.((s: BallSettings) => { if (s) setSettings(s) })
+    fb?.getActivePane?.().then((id: number | null) => { if (typeof id === 'number') setActivePaneId(id) }).catch(() => {})
+    fb?.onActivePane?.((id: number) => setActivePaneId(id))
   }, [])
 
   // 多审批时索引越界保护（其他会话被外部清空的情况）
@@ -99,10 +108,13 @@ export default function FloatingBallApp() {
     events: ballEvents,
   })
 
-  // 优先取正在工作的 session，否则取上下文占比最高的
+  // 优先显示当前活跃 pane 的会话；它没有会话时，才退回"正在工作的会话，否则占比最高的会话"
   const activeSessions = Object.values(states).filter(s => s.sessionId)
   const workingSession = activeSessions.find(s => s.isWorking || s.currentTool)
-  const activeState = workingSession || (activeSessions.length > 0
+  const currentSession = activePaneId != null ? states[activePaneId] : undefined
+  const activeState = (currentSession && currentSession.sessionId)
+    ? currentSession
+    : workingSession || (activeSessions.length > 0
     ? activeSessions.reduce((max, s) => {
         const maxRatio = max.hookUsedPercentage != null ? max.hookUsedPercentage / 100
           : max.contextLimit > 0 ? max.contextTokens / max.contextLimit : 0
@@ -433,8 +445,11 @@ export default function FloatingBallApp() {
                       background: busy ? '#d97756' : 'rgba(255,255,255,0.25)',
                     }} />
                     <span style={{ color: TEXT_MAIN, fontSize: 10, fontFamily: 'monospace', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {s.model || `pane ${paneId}`}
+                      {s.model || `pane ${paneId}`}{s.host ? ` @${s.host}` : ''}
                     </span>
+                    {Number(paneId) === activePaneId && (
+                      <span style={{ color: TEXT_DIM, fontSize: 9, flexShrink: 0 }}>当前</span>
+                    )}
                     <span style={{ color: TEXT_DIM, fontSize: 10 }}>{pct}%</span>
                   </div>
                   {/* 迷你水位条 */}
@@ -444,6 +459,12 @@ export default function FloatingBallApp() {
                       background: pct > 90 ? '#ef4444' : pct > 70 ? '#eab308' : '#10b981',
                     }} />
                   </div>
+                  {s.rateLimits?.fiveHour && (
+                    <span style={{ color: TEXT_DIM, fontSize: 9 }}>
+                      5h {Math.round(s.rateLimits.fiveHour.usedPct)}%
+                      {s.rateLimits.sevenDay ? ` · 7d ${Math.round(s.rateLimits.sevenDay.usedPct)}%` : ''}
+                    </span>
+                  )}
                   <span style={{ color: TEXT_DIM, fontSize: 9, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {s.currentTool
                       ? `⚙ ${s.currentTool}`
@@ -697,6 +718,8 @@ function buildTooltip(
 ): string {
   const parts: string[] = []
   parts.push(activeState ? `${waterLevel.toFixed(0)}% context` : 'No session')
+  if (activeState?.host) parts.push(`@${activeState.host}`)
+  if (activeState?.rateLimits?.fiveHour) parts.push(`5h ${activeState.rateLimits.fiveHour.usedPct.toFixed(0)}%`)
   const stateLabel: Record<string, string> = {
     idle: '空闲', working: '执行中', waiting: '等待审批',
     alert: '出现错误', celebrate: '任务完成',

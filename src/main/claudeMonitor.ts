@@ -6,7 +6,7 @@ import { app, ipcMain, BrowserWindow } from 'electron'
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
-import { clearPendingApprovals, pushBallEvent } from './floatingBall'
+import { clearPendingApprovals, pushBallEvent, getFloatingBallWindow } from './floatingBall'
 import { parseRelayPayload, applyRelayPayload } from './usageRelay'
 
 /** 远端（SSH）monitor 超过这么久没有收到回传就视为会话已结束 */
@@ -74,6 +74,9 @@ interface PaneMonitor {
 }
 
 const monitors = new Map<number, PaneMonitor>()
+
+// 主窗口当前活跃的 pane；悬浮球优先显示它的会话
+let activePaneId: number | null = null
 
 function emptyState(): ClaudeState {
   return {
@@ -759,6 +762,17 @@ export function setupClaudeMonitorIPC() {
     m.lastIngest = Date.now()
     if (payload.kind === 'status') recordSnapshot(m)
   })
+
+  // 悬浮球优先显示当前活跃 pane 的会话：主窗口在活跃 pane 变化时上报
+  ipcMain.handle('claude:setActivePane', (_event, paneId: number) => {
+    if (typeof paneId !== 'number') return
+    activePaneId = paneId
+    const ball = getFloatingBallWindow()
+    if (ball && !ball.isDestroyed()) {
+      try { ball.webContents.send('ball:activePane', paneId) } catch {}
+    }
+  })
+  ipcMain.handle('claude:getActivePane', () => activePaneId)
 
   // 后台轮询：每秒推送状态变化给所有渲染进程
   let prevAnyWorking = false

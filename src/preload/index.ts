@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('ttmux', {
     rescan: (paneId: number) => ipcRenderer.invoke('claude:rescan', paneId),
     usageHistory: (paneId: number) => ipcRenderer.invoke('claude:usageHistory', paneId),
     ingest: (paneId: number, json: string) => ipcRenderer.invoke('claude:ingest', paneId, json),
+    setActivePane: (paneId: number) => ipcRenderer.invoke('claude:setActivePane', paneId),
     onUpdate: (cb: (states: Record<number, any>) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, states: Record<number, any>) => cb(states)
       ipcRenderer.on('claude:update', handler)

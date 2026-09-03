@@ -363,6 +363,14 @@ export default function App() {
   }, [workspaces, activeWorkspaceId])
 
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
+
+  // 悬浮球优先显示当前活跃 pane 的会话：活跃 pane 变化时上报主进程
+  useEffect(() => {
+    const id = activeWorkspace?.activePaneId
+    if (id == null) return
+    try { window.ttmux.claude.setActivePane(id).catch(() => {}) } catch {}
+  }, [activeWorkspace?.activePaneId])
+
   if (!activeWorkspace) return <div className="h-full bg-term-bg" />
 
   // ─── 工作区 ───

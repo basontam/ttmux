@@ -14,6 +14,7 @@ vi.mock('electron', () => ({
 vi.mock('../src/main/floatingBall', () => ({
   clearPendingApprovals: vi.fn(),
   pushBallEvent: vi.fn(),
+  getFloatingBallWindow: () => null,
 }))
 
 import { setupClaudeMonitorIPC, REMOTE_STALE_MS } from '../src/main/claudeMonitor'
@@ -80,5 +81,14 @@ describe('claudeMonitor remote ingest', () => {
     await handlers.get('claude:ingest')!({}, 12, statusJson)
     vi.advanceTimersByTime(5000)
     expect((await handlers.get('claude:state')!({}, 12)).sessionId).toBe('sess-123')
+  })
+
+  it('setActivePane stores the id; non-numbers are ignored', async () => {
+    await handlers.get('claude:setActivePane')!({}, 7)
+    expect(await handlers.get('claude:getActivePane')!({})).toBe(7)
+    await handlers.get('claude:setActivePane')!({}, 'x' as any)
+    expect(await handlers.get('claude:getActivePane')!({})).toBe(7)
+    await handlers.get('claude:setActivePane')!({}, 12)
+    expect(await handlers.get('claude:getActivePane')!({})).toBe(12)
   })
 })

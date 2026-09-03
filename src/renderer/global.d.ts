@@ -79,6 +79,7 @@ declare global {
         rescan: (paneId: number) => Promise<void>
         usageHistory: (paneId: number) => Promise<any[]>
         ingest: (paneId: number, json: string) => Promise<void>
+        setActivePane: (paneId: number) => Promise<void>
         onUpdate: (cb: (states: Record<number, any>) => void) => () => void
       }
       vault: {

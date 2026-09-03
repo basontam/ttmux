@@ -58,4 +58,10 @@ contextBridge.exposeInMainWorld('floatingBall', {
 
   // ─── B5：点击迷你面板中的会话 → 聚焦对应 pane ───
   focusPane: (paneId: number) => ipcRenderer.invoke('ball:focusPane', paneId),
+
+  // ─── 当前活跃 pane（悬浮球优先显示它的会话）───
+  getActivePane: () => ipcRenderer.invoke('claude:getActivePane'),
+  onActivePane: (callback: (paneId: number) => void) => {
+    ipcRenderer.on('ball:activePane', (_event, paneId: number) => callback(paneId))
+  },
 })
