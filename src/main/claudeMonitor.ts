@@ -12,6 +12,9 @@ import { parseRelayPayload, applyRelayPayload } from './usageRelay'
 /** 远端（SSH）monitor 超过这么久没有收到回传就视为会话已结束 */
 export const REMOTE_STALE_MS = 30 * 60 * 1000
 
+/** 远端会话最近一次回传在此窗口内时，本地 bind 不得抢占（`ssh -t host claude` 的命令行含 claude，本地进程树探测会为真） */
+export const REMOTE_BIND_GRACE_MS = 60 * 1000
+
 export interface ClaudeState {
   sessionId: string | null         // jsonl 文件名（去 .jsonl）
   jsonlPath: string | null
@@ -667,6 +670,7 @@ export function setupClaudeMonitorIPC() {
     let m = monitors.get(paneId)
     // 同一 pane 之前是远端会话（用户退出 ssh 后在本地起了 agent）→ 丢弃远端 monitor，重建本地的
     if (m && m.source === 'remote') {
+      if (Date.now() - m.lastIngest < REMOTE_BIND_GRACE_MS) return m.state
       monitors.delete(paneId)
       m = undefined
     }
@@ -734,7 +738,7 @@ export function setupClaudeMonitorIPC() {
     return m.usageHistory
   })
 
-  // 远端（SSH）会话：TerminalPane 从 OSC 7777 收到的用量回传
+  // 远端（SSH）会话：TerminalPane 从 OSC 777 收到的用量回传
   ipcMain.handle('claude:ingest', (_event, paneId: number, json: string) => {
     if (typeof paneId !== 'number') return
     const payload = parseRelayPayload(json)
@@ -760,7 +764,7 @@ export function setupClaudeMonitorIPC() {
     }
     applyRelayPayload(m.state, payload)
     m.lastIngest = Date.now()
-    if (payload.kind === 'status') recordSnapshot(m)
+    if (payload.ctx) recordSnapshot(m)
   })
 
   // 悬浮球优先显示当前活跃 pane 的会话：主窗口在活跃 pane 变化时上报
@@ -790,7 +794,8 @@ export function setupClaudeMonitorIPC() {
       tickMonitor(m)
       states[id] = m.state
       const working = !!(m.state.isWorking || m.state.currentTool)
-      if (working) anyWorking = true
+      // anyWorking 只用于"用户在终端里授权了 → 清审批角标"，远端会话与本地审批无关
+      if (working && m.source !== 'remote') anyWorking = true
 
       // ─── B1：状态差分 → 桌宠事件 ───
       // 在既有轮询里做差分，避免为此重构 claudeMonitor 的导出结构

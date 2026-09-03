@@ -45,3 +45,4 @@ electron.vite.config.*.mjs
 # 草稿
 article.md
 article-draft.md
+__pycache__/

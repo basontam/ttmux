@@ -17,7 +17,7 @@ import { completionEngine } from '../utils/completionEngine'
 import { detectAgent, detectCodexApproval } from '../utils/agentDetect'
 import { TriggerEngine, type TriggerHit } from '../utils/triggerEngine'
 import { debug } from '../utils/debug'
-import { decodeTtmuxOsc, TTMUX_OSC_CODE } from '../utils/ttmuxOsc'
+import { decodeTtmuxOsc, TTMUX_OSC_CODE, TTMUX_OSC_PREFIX } from '../utils/ttmuxOsc'
 
 
 // ─── 从 xterm 当前行读取"光标前的当前输入"（prompt 之后的部分）───
@@ -420,18 +420,18 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       onNotification?.('Notification', body)
       return true
     })
-    term.parser.registerOscHandler(777, (data) => {
+    term.parser.registerOscHandler(TTMUX_OSC_CODE, (data) => {
+      // 远端用量带内回传：服务器上的 ttmux-relay.py 经 Claude Code 的 hook terminalSequence
+      // 发出 OSC 777，帧体以 ttmux;usage; 开头；其余 OSC 777 仍按桌面通知处理
+      if (data.startsWith(TTMUX_OSC_PREFIX)) {
+        const json = decodeTtmuxOsc(data)
+        if (json) window.ttmux.claude.ingest(pane.id, json).catch(() => {})
+        return true
+      }
       const parts = data.split(';')
       if (parts.length >= 3) {
         onNotification?.(parts[1], parts[2])
       }
-      return true
-    })
-
-    // 远端用量带内回传：服务器上的 ttmux-relay.py 经 SSH 终端流发来 OSC 7777
-    term.parser.registerOscHandler(TTMUX_OSC_CODE, (data) => {
-      const json = decodeTtmuxOsc(data)
-      if (json) window.ttmux.claude.ingest(pane.id, json).catch(() => {})
       return true
     })
 

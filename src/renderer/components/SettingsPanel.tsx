@@ -337,7 +337,7 @@ export default function SettingsPanel({ onClose }: Props) {
               {relayCopied ? '已复制到剪贴板' : '复制远端安装命令'}
             </button>
             <div className="text-[10px] text-text-placeholder">
-              需要服务器上有 python3。若服务器上套了 tmux，请先在 tmux 里执行 <code className="text-accent">set -g allow-passthrough on</code>。
+              需要服务器上有 python3；只对交互式 claude 会话生效（<code className="text-accent">claude -p</code> 不回传）。排查：在服务器上设置 <code className="text-accent">TTMUX_RELAY_DEBUG=/tmp/ttmux-relay.log</code> 后重开 claude。卸载：<code className="text-accent">python3 ~/.ttmux/ttmux-relay.py --uninstall</code>。
             </div>
           </Section>
 

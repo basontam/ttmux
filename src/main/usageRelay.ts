@@ -104,36 +104,37 @@ export function applyRelayPayload(state: ClaudeState, p: RelayPayload): void {
   state.source = 'remote'
   state.sessionId = p.sid
   state.host = p.host
-  switch (p.kind) {
-    case 'status': {
-      if (p.model) state.model = p.model
-      const c = p.ctx
-      if (c) {
-        if (c.used_pct != null) state.hookUsedPercentage = c.used_pct
-        if (c.size != null) {
-          state.hookContextWindowSize = c.size
-          state.contextLimit = c.size
-        }
-        const current = (c.input ?? 0) + (c.cache_create ?? 0) + (c.cache_read ?? 0)
-        if (current > 0) {
-          state.contextTokens = current
-          state.inputTokens = c.input ?? 0
-        }
-        if (c.out_total != null) state.outputTokens = c.out_total
-      }
-      if (p.cost != null) state.hookCostUsd = p.cost
-      if (p.limits) {
-        const rl: NonNullable<ClaudeState['rateLimits']> = {}
-        if (p.limits.five_hour?.used_pct != null) {
-          rl.fiveHour = { usedPct: p.limits.five_hour.used_pct, resetsAt: p.limits.five_hour.resets_at }
-        }
-        if (p.limits.seven_day?.used_pct != null) {
-          rl.sevenDay = { usedPct: p.limits.seven_day.used_pct, resetsAt: p.limits.seven_day.resets_at }
-        }
-        if (rl.fiveHour || rl.sevenDay) state.rateLimits = rl
-      }
-      break
+
+  // 用量字段：statusline 缓存经 hook 一并带回，所以不限定 kind；带 ctx 的 payload 视为一次完整用量刷新
+  if (p.model) state.model = p.model
+  const c = p.ctx
+  if (c) {
+    if (c.used_pct != null) state.hookUsedPercentage = c.used_pct
+    if (c.size != null) {
+      state.hookContextWindowSize = c.size
+      state.contextLimit = c.size
     }
+    const current = (c.input ?? 0) + (c.cache_create ?? 0) + (c.cache_read ?? 0)
+    if (current > 0) {
+      state.contextTokens = current
+      state.inputTokens = c.input ?? 0
+    }
+    if (c.out_total != null) state.outputTokens = c.out_total
+    // 配额窗口过期后 Claude Code 会不再上报该窗口 → 这里同步清掉，避免陈旧的 5h/7d 一直挂着
+    const rl: NonNullable<ClaudeState['rateLimits']> = {}
+    if (p.limits?.five_hour?.used_pct != null) {
+      rl.fiveHour = { usedPct: p.limits.five_hour.used_pct, resetsAt: p.limits.five_hour.resets_at }
+    }
+    if (p.limits?.seven_day?.used_pct != null) {
+      rl.sevenDay = { usedPct: p.limits.seven_day.used_pct, resetsAt: p.limits.seven_day.resets_at }
+    }
+    state.rateLimits = (rl.fiveHour || rl.sevenDay) ? rl : undefined
+  }
+  if (p.cost != null) state.hookCostUsd = p.cost
+
+  switch (p.kind) {
+    case 'status':
+      break
     case 'prompt':
       state.isWorking = true
       break

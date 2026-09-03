@@ -1,13 +1,17 @@
 import { describe, it, expect } from 'vitest'
-import { decodeTtmuxOsc, TTMUX_OSC_CODE } from '@/utils/ttmuxOsc'
+import { decodeTtmuxOsc, TTMUX_OSC_CODE, TTMUX_OSC_PREFIX } from '@/utils/ttmuxOsc'
 
 function b64(s: string): string {
   return Buffer.from(s, 'utf-8').toString('base64')
 }
 
 describe('decodeTtmuxOsc', () => {
-  it('uses OSC 7777', () => {
-    expect(TTMUX_OSC_CODE).toBe(7777)
+  it('uses OSC 777', () => {
+    expect(TTMUX_OSC_CODE).toBe(777)
+  })
+
+  it('exports the frame prefix used by TerminalPane to route OSC 777', () => {
+    expect(TTMUX_OSC_PREFIX).toBe('ttmux;usage;')
   })
 
   it('decodes a well-formed frame body', () => {

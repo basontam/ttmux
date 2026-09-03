@@ -139,6 +139,26 @@ describe('applyRelayPayload', () => {
     expect(s.todos).toEqual([{ content: 'keep', status: 'pending' }])
     expect(s.currentTool).toBe('Bash')
   })
+
+  it('applies usage fields carried by a hook payload', () => {
+    const s = emptyState()
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...status, kind: 'stop' }))!)
+    expect(s.isWorking).toBe(false)
+    expect(s.model).toBe('claude-opus-5')
+    expect(s.hookUsedPercentage).toBe(42.5)
+    expect(s.contextTokens).toBe(39399)
+    expect(s.rateLimits!.fiveHour!.usedPct).toBe(12)
+  })
+
+  it('clears rateLimits when a usage-bearing payload has no limits, keeps them otherwise', () => {
+    const s = emptyState()
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify(status))!)
+    expect(s.rateLimits).toBeDefined()
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ v: 1, kind: 'prompt', sid: 'sess-123', host: 'h', cwd: '', ts: 0 }))!)
+    expect(s.rateLimits).toBeDefined()
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...status, limits: undefined }))!)
+    expect(s.rateLimits).toBeUndefined()
+  })
 })
 
 describe('buildInstallCommand', () => {

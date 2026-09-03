@@ -147,7 +147,7 @@ type SplitNode =
 4. Every 1 second, it broadcasts all monitor states via `claude:update` IPC event
 5. `ClaudeUsageBar` subscribes and renders the latest state
 6. Hook data from `%TEMP%/ccmux_hud.json` is merged in for more accurate context window percentages
-7. Remote (SSH) sessions: `resources/remote/ttmux-relay.py` on the server emits OSC 7777 frames to `/dev/tty`; `TerminalPane` decodes them (`utils/ttmuxOsc.ts`) and calls `claude:ingest`, which creates a `source: 'remote'` monitor in `claudeMonitor.ts` (parsing/mapping in `usageRelay.ts`, no local file access, 30-minute staleness)
+7. Remote (SSH) sessions: on the server, `resources/remote/ttmux-relay.py` runs as Claude Code's statusline (caches usage to `~/.ttmux/usage/<session_id>.json`) and as four hooks that emit an OSC 777 frame via the hook output field `terminalSequence` (hooks/statusline run detached, so `/dev/tty` is unavailable); `TerminalPane` routes OSC 777 bodies starting with `ttmux;usage;` to `claude:ingest` (`utils/ttmuxOsc.ts`), which creates a `source: 'remote'` monitor in `claudeMonitor.ts` (parsing/mapping in `usageRelay.ts`, no local file access, 30-minute staleness, 60-second bind grace)
 
 ### Theming
 

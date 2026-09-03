@@ -11,13 +11,14 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: { getAllWindows: () => [] },
 }))
+const clearPendingApprovals = vi.hoisted(() => vi.fn())
 vi.mock('../src/main/floatingBall', () => ({
-  clearPendingApprovals: vi.fn(),
+  clearPendingApprovals,
   pushBallEvent: vi.fn(),
   getFloatingBallWindow: () => null,
 }))
 
-import { setupClaudeMonitorIPC, REMOTE_STALE_MS } from '../src/main/claudeMonitor'
+import { setupClaudeMonitorIPC, REMOTE_STALE_MS, REMOTE_BIND_GRACE_MS } from '../src/main/claudeMonitor'
 
 const statusJson = JSON.stringify({
   v: 1, kind: 'status', sid: 'sess-123', host: 'srv01', cwd: '/home/u/proj', ts: 1,
@@ -30,10 +31,11 @@ describe('claudeMonitor remote ingest', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     handlers.clear()
+    clearPendingApprovals.mockClear()
     setupClaudeMonitorIPC()
   })
   afterEach(async () => {
-    for (const id of [7, 8, 9, 10, 11, 12]) {
+    for (const id of [7, 8, 9, 10, 11, 12, 13, 14]) {
       await handlers.get('claude:unbind')?.({}, id)
     }
     vi.clearAllTimers()
@@ -64,11 +66,15 @@ describe('claudeMonitor remote ingest', () => {
     expect(hist[0].costUsd).toBe(0.12)
   })
 
-  it('claude:bind replaces a remote monitor with a fresh local one', async () => {
+  it('claude:bind keeps a live remote monitor within the grace window, replaces it afterwards', async () => {
     await handlers.get('claude:ingest')!({}, 10, statusJson)
-    const st = await handlers.get('claude:bind')!({}, 10, 'C:\\proj\\nonexistent-dir-for-test')
-    expect(st.source).not.toBe('remote')
-    expect(st.sessionId).toBeNull()
+    const kept = await handlers.get('claude:bind')!({}, 10, 'C:\\proj\\nonexistent-dir-for-test')
+    expect(kept.source).toBe('remote')
+    expect(kept.sessionId).toBe('sess-123')
+    vi.advanceTimersByTime(REMOTE_BIND_GRACE_MS + 1000)
+    const replaced = await handlers.get('claude:bind')!({}, 10, 'C:\\proj\\nonexistent-dir-for-test')
+    expect(replaced.source).not.toBe('remote')
+    expect(replaced.sessionId).toBeNull()
   })
 
   it('stale remote monitors are dropped by the poll loop', async () => {
@@ -81,6 +87,18 @@ describe('claudeMonitor remote ingest', () => {
     await handlers.get('claude:ingest')!({}, 12, statusJson)
     vi.advanceTimersByTime(5000)
     expect((await handlers.get('claude:state')!({}, 12)).sessionId).toBe('sess-123')
+  })
+
+  it('a remote session going busy does not clear pending local approvals', async () => {
+    await handlers.get('claude:ingest')!({}, 13, JSON.stringify({ v: 1, kind: 'prompt', sid: 'sess-9', host: 'h', cwd: '', ts: 0 }))
+    vi.advanceTimersByTime(2000)
+    expect(clearPendingApprovals).not.toHaveBeenCalled()
+  })
+
+  it('records a snapshot for any usage-bearing payload, not only status', async () => {
+    await handlers.get('claude:ingest')!({}, 14, JSON.stringify({ ...JSON.parse(statusJson), kind: 'stop' }))
+    const hist = await handlers.get('claude:usageHistory')!({}, 14)
+    expect(hist.length).toBe(1)
   })
 
   it('setActivePane stores the id; non-numbers are ignored', async () => {

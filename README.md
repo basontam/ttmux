@@ -56,9 +56,9 @@
 1. 设置 → 远端用量中继 → 复制远端安装命令。
 2. 在已 ssh 到服务器的终端里粘贴执行（需要 python3）。它会把 `~/.ttmux/ttmux-relay.py` 配置为 Claude Code 的 statusline 命令和 UserPromptSubmit / PreToolUse / PostToolUse / Stop 四个 hook。
 3. 之后在该服务器上运行 `claude`，状态栏出现 `@<主机名>` 与 `5h xx%`，悬浮球 hover 面板可看到该会话。
-4. 服务器上若使用 tmux，需先 `tmux set -g allow-passthrough on`。mosh 不透传该转义序列，暂不支持。
+4. 只对交互式 claude 会话生效；排查时在服务器上设置 `TTMUX_RELAY_DEBUG=/tmp/ttmux-relay.log`；卸载 `python3 ~/.ttmux/ttmux-relay.py --uninstall`（会还原安装前的 statusLine）。
 
-原理：中继脚本把精简的用量 JSON 以 `OSC 7777` 转义序列写到 `/dev/tty`，经 SSH 回到本地 xterm.js，由 ttmux 解析后注入现有用量管线。通道内容视为不可信数据，只用于显示，审批不走此通道。
+原理：Claude Code 以无控制终端的方式运行 statusline 与 hook，脚本不能直接写终端；statusline 只把用量缓存到 `~/.ttmux/usage/<session_id>.json`，四个 hook 读缓存、从 transcript 尾部刷新上下文数，再通过 Claude Code 的 hook 输出字段 `terminalSequence` 发出 `OSC 777` 帧，经 SSH 回到本地 xterm.js 解析后注入现有用量管线。通道内容视为不可信数据，只用于显示，审批不走此通道。
 
 ### 界面
 
@@ -184,11 +184,11 @@ src/
 ├── main/                    # Electron 主进程
 │   ├── index.ts            # 窗口管理 + PTY 进程池 + IPC
 │   ├── claudeMonitor.ts    # Claude 会话实时监控（解析 JSONL）
+│   ├── usageRelay.ts        # 远端用量 payload 校验与映射
 │   ├── floatingBall.ts     # 悬浮球窗口 + 审批管道
 │   ├── vault.ts            # AI Agent 会话历史扫描
 │   ├── session.ts          # 工作区布局保存/恢复
 │   ├── filesystem.ts       # 文件树、Git diff/status
-│   ├── ssh.ts              # SSH 远程连接
 │   ├── updater.ts          # 自动更新（拉取 latest.json 对比版本）
 │   ├── smartPaste.ts       # 截图粘贴 + 文件拖拽
 │   ├── customCommands.ts   # 项目自定义命令
@@ -211,8 +211,9 @@ src/
 │   │   └── ...
 │   ├── floatingBall/       # 悬浮球 UI（独立窗口）
 │   ├── hooks/              # useHotkeys 等
-│   └── utils/              # 主题、补全引擎、Agent 检测
+│   └── utils/              # 主题、补全引擎、Agent 检测、OSC 用量帧解码
 └── cli/                     # ttmux CLI 工具
+resources/remote/ttmux-relay.py  # 服务器端用量中继脚本
 ```
 
 ## 技术栈
@@ -224,7 +225,7 @@ src/
 | 终端 | xterm.js 5 + WebGL renderer + node-pty |
 | 构建 | electron-vite + @electron/packager + Inno Setup |
 | 文档预览 | pdfjs-dist + mammoth + xlsx + jszip |
-| 远程连接 | ssh2 |
+| 远端用量 | Claude Code statusline + hook terminalSequence（OSC 777）|
 
 ## License
 
