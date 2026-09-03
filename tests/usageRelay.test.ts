@@ -1,0 +1,131 @@
+import { describe, it, expect } from 'vitest'
+import { parseRelayPayload, applyRelayPayload, buildInstallCommand, MAX_RELAY_JSON } from '../src/main/usageRelay'
+import type { ClaudeState } from '../src/main/claudeMonitor'
+
+function emptyState(): ClaudeState {
+  return {
+    sessionId: null, jsonlPath: null, model: null, isWorking: false, currentTool: null, toolUseCount: 0,
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0,
+    contextTokens: 0, contextLimit: 1_000_000, todos: [], gitBranch: null,
+  }
+}
+
+const status = {
+  v: 1, kind: 'status', sid: 'sess-123', host: 'srv01', cwd: '/home/u/proj', ts: 1725350000,
+  model: 'claude-opus-5',
+  ctx: { used_pct: 42.5, size: 1000000, input: 2, cache_create: 13046, cache_read: 26351, out_total: 4521 },
+  cost: 0.1234,
+  limits: { five_hour: { used_pct: 12, resets_at: 1725360000 }, seven_day: { used_pct: 34, resets_at: 1725900000 } },
+}
+
+describe('parseRelayPayload', () => {
+  it('accepts a valid status payload', () => {
+    const p = parseRelayPayload(JSON.stringify(status))!
+    expect(p).not.toBeNull()
+    expect(p.kind).toBe('status')
+    expect(p.sid).toBe('sess-123')
+    expect(p.ctx!.cache_create).toBe(13046)
+    expect(p.limits!.five_hour!.used_pct).toBe(12)
+  })
+
+  it('rejects non-JSON, wrong version, unknown kind, missing sid', () => {
+    expect(parseRelayPayload('not json')).toBeNull()
+    expect(parseRelayPayload(JSON.stringify({ ...status, v: 2 }))).toBeNull()
+    expect(parseRelayPayload(JSON.stringify({ ...status, kind: 'evil' }))).toBeNull()
+    expect(parseRelayPayload(JSON.stringify({ ...status, sid: '' }))).toBeNull()
+    expect(parseRelayPayload(JSON.stringify({ ...status, sid: 42 }))).toBeNull()
+  })
+
+  it('rejects oversize input', () => {
+    const big = JSON.stringify({ ...status, cwd: 'x'.repeat(MAX_RELAY_JSON) })
+    expect(parseRelayPayload(big)).toBeNull()
+  })
+
+  it('strips control characters and truncates strings', () => {
+    const p = parseRelayPayload(JSON.stringify({ ...status, host: 'a\u001b[31mb'.padEnd(200, 'z'), model: '\u0007m' }))!
+    expect(p.host).toBe('a[31mb'.padEnd(64, 'z').slice(0, 64))
+    expect(p.host.length).toBe(64)
+    expect(p.model).toBe('m')
+  })
+
+  it('clamps percentages and drops negative or non-finite numbers', () => {
+    const p = parseRelayPayload(JSON.stringify({
+      ...status,
+      ctx: { used_pct: 250, size: -1, input: 'x', cache_create: null, cache_read: 5, out_total: 1e400 },
+      limits: { five_hour: { used_pct: -3, resets_at: 'soon' } },
+    }))!
+    expect(p.ctx).toEqual({ used_pct: 100, size: null, input: null, cache_create: null, cache_read: 5, out_total: null })
+    expect(p.limits!.five_hour).toEqual({ used_pct: 0, resets_at: null })
+  })
+
+  it('caps todos at 20 entries and 80 chars', () => {
+    const todos = Array.from({ length: 30 }, () => ({ content: 'c'.repeat(200), status: 'pending' }))
+    const p = parseRelayPayload(JSON.stringify({ v: 1, kind: 'pre_tool', sid: 's', host: 'h', cwd: '', ts: 0, tool: 'TodoWrite', todos }))!
+    expect(p.todos!.length).toBe(20)
+    expect(p.todos![0].content.length).toBe(80)
+  })
+})
+
+describe('applyRelayPayload', () => {
+  it('maps a status payload onto ClaudeState', () => {
+    const s = emptyState()
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify(status))!)
+    expect(s.source).toBe('remote')
+    expect(s.sessionId).toBe('sess-123')
+    expect(s.host).toBe('srv01')
+    expect(s.model).toBe('claude-opus-5')
+    expect(s.hookUsedPercentage).toBe(42.5)
+    expect(s.hookContextWindowSize).toBe(1000000)
+    expect(s.contextLimit).toBe(1000000)
+    expect(s.contextTokens).toBe(39399)
+    expect(s.inputTokens).toBe(2)
+    expect(s.outputTokens).toBe(4521)
+    expect(s.hookCostUsd).toBe(0.1234)
+    expect(s.rateLimits).toEqual({
+      fiveHour: { usedPct: 12, resetsAt: 1725360000 },
+      sevenDay: { usedPct: 34, resetsAt: 1725900000 },
+    })
+  })
+
+  it('status with all-null ctx leaves token fields untouched', () => {
+    const s = emptyState()
+    s.contextTokens = 7
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...status, ctx: {}, cost: null, limits: undefined }))!)
+    expect(s.contextTokens).toBe(7)
+    expect(s.hookCostUsd).toBeUndefined()
+    expect(s.rateLimits).toBeUndefined()
+  })
+
+  it('prompt / pre_tool / post_tool / stop drive working state and tools', () => {
+    const s = emptyState()
+    const base = { v: 1, sid: 's', host: 'h', cwd: '', ts: 0 }
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...base, kind: 'prompt' }))!)
+    expect(s.isWorking).toBe(true)
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...base, kind: 'pre_tool', tool: 'Bash' }))!)
+    expect(s.currentTool).toBe('Bash')
+    expect(s.toolUseCount).toBe(1)
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...base, kind: 'pre_tool', tool: 'TodoWrite', todos: [{ content: 'a', status: 'completed' }] }))!)
+    expect(s.todos).toEqual([{ content: 'a', status: 'completed' }])
+    expect(s.toolUseCount).toBe(2)
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...base, kind: 'post_tool', tool: 'TodoWrite' }))!)
+    expect(s.currentTool).toBeNull()
+    expect(s.isWorking).toBe(true)
+    applyRelayPayload(s, parseRelayPayload(JSON.stringify({ ...base, kind: 'stop' }))!)
+    expect(s.isWorking).toBe(false)
+    expect(s.currentTool).toBeNull()
+  })
+})
+
+describe('buildInstallCommand', () => {
+  it('wraps the script in a heredoc and runs --install', () => {
+    const cmd = buildInstallCommand('print("hi")\n')
+    expect(cmd.startsWith("mkdir -p ~/.ttmux && cat > ~/.ttmux/ttmux-relay.py <<'TTMUX_RELAY_EOF'\n")).toBe(true)
+    expect(cmd).toContain('print("hi")\n')
+    expect(cmd).toContain('\nTTMUX_RELAY_EOF\n')
+    expect(cmd.trimEnd().endsWith('python3 ~/.ttmux/ttmux-relay.py --install')).toBe(true)
+  })
+
+  it('refuses a script containing the heredoc terminator', () => {
+    expect(() => buildInstallCommand('TTMUX_RELAY_EOF')).toThrow()
+  })
+})

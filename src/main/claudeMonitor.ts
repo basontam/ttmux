@@ -34,6 +34,14 @@ export interface ClaudeState {
 
   todos: { content: string; status: string }[]
   gitBranch: string | null
+
+  // 远端（SSH）会话经 OSC 带内回传的额外信息
+  source?: 'local' | 'remote'
+  host?: string
+  rateLimits?: {
+    fiveHour?: { usedPct: number; resetsAt: number | null }
+    sevenDay?: { usedPct: number; resetsAt: number | null }
+  }
 }
 
 export interface UsageSnapshot {
