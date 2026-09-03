@@ -158,9 +158,34 @@ export function applyRelayPayload(state: ClaudeState, p: RelayPayload): void {
 
 const HEREDOC = 'TTMUX_RELAY_EOF'
 
+const DOCKER_CONTAINER_INSTALL = `
+# claude 在 Docker 容器内运行 Claude，宿主机的 settings.json 不会被容器读取。
+if [ -n "$(printenv TTMUX_RELAY_DOCKER_NETWORK)" ]; then
+  if command -v docker >/dev/null 2>&1; then
+    ttmux_claude_network="$(printenv TTMUX_RELAY_DOCKER_NETWORK 2>/dev/null || true)"
+    ttmux_claude_ids="$(sudo -n docker ps --quiet --filter "network=$ttmux_claude_network" 2>/dev/null)"
+    ttmux_claude_count="$(printf '%s\\n' "$ttmux_claude_ids" | sed '/^[[:space:]]*$/d' | wc -l)"
+    if [ "$ttmux_claude_count" -eq 1 ]; then
+      ttmux_claude_container="$(printf '%s\\n' "$ttmux_claude_ids" | sed '/^[[:space:]]*$/d')"
+      ttmux_claude_home="$(sudo -n docker exec --user 1000:1000 "$ttmux_claude_container" sh -lc 'printf %s "$HOME"' 2>/dev/null)"
+      if [ -z "$ttmux_claude_home" ]; then ttmux_claude_home=/home/node; fi
+      if sudo -n docker exec -i --user 1000:1000 -e HOME="$ttmux_claude_home" "$ttmux_claude_container" sh -lc 'mkdir -p "$HOME/.ttmux" && cat > "$HOME/.ttmux/ttmux-relay.py" && python3 "$HOME/.ttmux/ttmux-relay.py" --install' < ~/.ttmux/ttmux-relay.py; then
+        :
+      else
+        echo "ttmux relay: failed to install inside the claude container" >&2
+      fi
+    else
+      echo "ttmux relay: claude container not found or not unique; run the install command while it is running" >&2
+    fi
+  else
+    echo "ttmux relay: claude found but docker is unavailable; host relay installed only" >&2
+  fi
+fi
+`
+
 /** 生成用户粘贴到远端 shell 的一次性安装命令（heredoc 写脚本 + --install）。 */
 export function buildInstallCommand(relaySource: string): string {
   if (relaySource.includes(HEREDOC)) throw new Error('relay source must not contain the heredoc terminator')
   const body = relaySource.endsWith('\n') ? relaySource : relaySource + '\n'
-  return `mkdir -p ~/.ttmux && cat > ~/.ttmux/ttmux-relay.py <<'${HEREDOC}'\n${body}${HEREDOC}\npython3 ~/.ttmux/ttmux-relay.py --install\n`
+  return `mkdir -p ~/.ttmux && cat > ~/.ttmux/ttmux-relay.py <<'${HEREDOC}'\n${body}${HEREDOC}\npython3 ~/.ttmux/ttmux-relay.py --install\n${DOCKER_CONTAINER_INSTALL}`
 }

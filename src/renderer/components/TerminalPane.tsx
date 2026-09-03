@@ -193,30 +193,54 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     term.loadAddon(serializeAddon)
     term.unicode.activeVersion = '11'
 
+    // xterm 的尺寸回调可能晚于 React 卸载到达；统一用生命周期标记拦截过期回调。
+    let disposed = false
+    let terminalOpened = false
+    let openObserver: ResizeObserver | null = null
+    let fitTimer: ReturnType<typeof setTimeout> | null = null
+    let initCmdTimer: ReturnType<typeof setTimeout> | null = null
+
+    const fitIfReady = () => {
+      if (disposed || !terminalOpened) return
+      try { fitAddon.fit() } catch {}
+    }
+
+    const openTerminal = (el: HTMLDivElement) => {
+      if (disposed || terminalOpened || !el.isConnected) return
+      try {
+        term.open(el)
+        terminalOpened = true
+        postOpen()
+      } catch {}
+    }
+
     // 等待容器有实际尺寸再 open（非活跃 workspace 用 display:none，尺寸为 0）
     const openWhenReady = () => {
+      if (disposed || terminalOpened) return
       const el = termRef.current
       if (!el) return
       if (el.offsetWidth > 0 && el.offsetHeight > 0) {
-        term.open(el)
-        postOpen()
+        openTerminal(el)
       } else {
         // 容器不可见，等待切换到该 workspace 时 display 变为 flex → 有尺寸
-        const ro = new ResizeObserver((entries) => {
+        openObserver?.disconnect()
+        openObserver = new ResizeObserver((entries) => {
+          if (disposed || terminalOpened) return
           for (const entry of entries) {
             if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
-              ro.disconnect()
-              term.open(el)
-              postOpen()
+              openObserver?.disconnect()
+              openObserver = null
+              openTerminal(el)
               break
             }
           }
         })
-        ro.observe(el)
+        openObserver.observe(el)
       }
     }
 
     function postOpen() {
+    if (disposed || !terminalOpened) return
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== 'keydown') return true
 
@@ -391,8 +415,10 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     })
 
     // 延迟 fit，等容器有尺寸后再创建 PTY
-    setTimeout(() => {
-      fitAddon.fit()
+    fitTimer = setTimeout(() => {
+      fitTimer = null
+      if (disposed || !terminalOpened) return
+      fitIfReady()
       initPty(term)
     }, 100)
 
@@ -436,6 +462,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     })
 
     function initPty(t: Terminal, cwd?: string, initCmd?: string) {
+      if (disposed || !terminalOpened) return
       const { cols, rows } = t
       const effectiveCwd = cwd || pane.cwd || undefined
 
@@ -478,6 +505,10 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
       debug('TerminalPane', `initPty cols=${cols} rows=${rows} cwd=${effectiveCwd || '(default)'}`)
       window.ttmux.pty.create({ cols, rows, cwd: effectiveCwd }).then(({ id }) => {
+        if (disposed) {
+          try { window.ttmux.pty.kill(id) } catch {}
+          return
+        }
         ptyIdRef.current = id
         pane.ptyId = id
         ;(t as any).__ptyId = id
@@ -487,7 +518,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         if (pane.bufferKey && !restoredFromDiskRef.current) {
           restoredFromDiskRef.current = true
           window.ttmux.session?.loadBuffer?.(pane.bufferKey).then((saved: string | null) => {
-            if (!saved) return
+            if (disposed || !saved) return
             // 加一条分隔提示，避免用户把历史输出误认为本次会话的实时内容
             t.write(saved)
             t.write('\r\n\x1b[2m──── 以上为上次会话的历史输出 ────\x1b[0m\r\n')
@@ -539,17 +570,21 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
         // PTY 就绪后注入启动命令
         if (initCmd) {
-          setTimeout(() => {
+          initCmdTimer = setTimeout(() => {
+            initCmdTimer = null
+            if (disposed) return
             window.ttmux.pty.write(id, `${initCmd}\r`)
           }, 150)
         }
       }).catch((err: any) => {
+        if (disposed) return
         t.write(`\r\n\x1b[31m[ERROR] PTY creation failed: ${err.message}\x1b[0m\r\n`)
       })
     }
 
     // resetPty：销毁旧 PTY → 清屏 → 创建新 PTY（带可选 cwd 和启动命令）
     function resetPty(t: Terminal, cwd?: string, initCmd?: string) {
+      if (disposed || !terminalOpened) return
       debug('TerminalPane', `resetPty paneId=${pane.id} cwd=${cwd || '(same)'} initCmd=${initCmd || '(none)'}`)
       // 1. 杀旧 PTY
       const oldPtyId = ptyIdRef.current
@@ -568,14 +603,15 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     }
 
     // resize observer
-    const ro = new ResizeObserver((entries) => {
+    const resizeObserver = new ResizeObserver((entries) => {
+      if (disposed || !terminalOpened) return
       for (const entry of entries) {
         if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
-          fitAddon.fit()
+          fitIfReady()
         }
       }
     })
-    ro.observe(termRef.current)
+    resizeObserver.observe(termRef.current)
 
     // 文件拖拽到终端 → 插入路径
     const dragOverHandler = (e: DragEvent) => { e.preventDefault(); e.stopPropagation() }
@@ -639,7 +675,12 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     termRef.current.addEventListener('drop', dropHandler)
 
     return () => {
-      ro.disconnect()
+      disposed = true
+      openObserver?.disconnect()
+      openObserver = null
+      resizeObserver.disconnect()
+      if (fitTimer) clearTimeout(fitTimer)
+      if (initCmdTimer) clearTimeout(initCmdTimer)
       ptyDataUnsubRef.current?.()
       termRef.current?.removeEventListener('dragover', dragOverHandler)
       termRef.current?.removeEventListener('drop', dropHandler)
@@ -662,7 +703,8 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
         const tbl = (window as any).__ttmuxBuffers as Map<number, () => string> | undefined
         tbl?.delete(pane.id)
       } catch {}
-      term.dispose()
+      // xterm.js 5.5.0 的 Viewport 会在 open 后排队一次延迟同步；让它先完成再销毁渲染服务。
+      setTimeout(() => term.dispose(), 0)
     }
   }, [])
 

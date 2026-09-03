@@ -171,7 +171,16 @@ describe('buildInstallCommand', () => {
     expect(cmd.startsWith("mkdir -p ~/.ttmux && cat > ~/.ttmux/ttmux-relay.py <<'TTMUX_RELAY_EOF'\n")).toBe(true)
     expect(cmd).toContain('print("hi")\n')
     expect(cmd).toContain('\nTTMUX_RELAY_EOF\n')
-    expect(cmd.trimEnd().endsWith('python3 ~/.ttmux/ttmux-relay.py --install')).toBe(true)
+    expect(cmd).toContain('\npython3 ~/.ttmux/ttmux-relay.py --install\n')
+  })
+
+  it('adds a claude Docker-container installation path without changing the host path', () => {
+    const cmd = buildInstallCommand('print("hi")\n')
+    expect(cmd).toContain('printenv TTMUX_RELAY_DOCKER_NETWORK')
+    expect(cmd).not.toContain('ttmux_claude_network=default')
+    expect(cmd).toContain('sudo -n docker exec -i --user 1000:1000')
+    expect(cmd).toContain('HOME="$ttmux_claude_home"')
+    expect(cmd.indexOf('python3 ~/.ttmux/ttmux-relay.py --install')).toBeLessThan(cmd.indexOf('printenv TTMUX_RELAY_DOCKER_NETWORK'))
   })
 
   it('refuses a script containing the heredoc terminator', () => {
@@ -183,6 +192,6 @@ describe('buildInstallCommand', () => {
     const cmd = buildInstallCommand(src)
     expect(cmd).toContain('def install()')
     expect(cmd).toContain('def uninstall()')
-    expect(cmd.trimEnd().endsWith('python3 ~/.ttmux/ttmux-relay.py --install')).toBe(true)
+    expect(cmd).toContain('\npython3 ~/.ttmux/ttmux-relay.py --install\n')
   })
 })
