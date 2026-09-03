@@ -1,0 +1,44 @@
+// 本地 agent 进程识别 —— 纯逻辑（不 import electron，便于单测）
+// 判断 PTY 进程树里的某个进程 / `pgrep -la` 的某一行是不是"本机在跑的 claude/codex"
+
+export interface ProcessRecord {
+  ProcessId?: number
+  ParentProcessId?: number
+  Name?: string
+  CommandLine?: string
+}
+
+export function processToken(token: string): string {
+  return token
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/[),;]+$/g, '')
+    .split(/[\\/]/).pop()!
+    .replace(/\.(?:exe|cmd|bat|js)$/i, '')
+    .toLowerCase()
+}
+
+export function isProcessRecordMatch(record: ProcessRecord, processName: string): boolean {
+  const normalizedName = processName.toLowerCase()
+  const names = new Set([normalizedName])
+  if (normalizedName === 'claude' || normalizedName === 'codex') {
+    names.add(`${normalizedName}-internal`)
+  }
+  return [record.Name || '', record.CommandLine || '']
+    .some(value => value.split(/\s+/).some(token => names.has(processToken(token))))
+}
+
+/** 远程启动器：它们的命令行里出现 claude/codex 只说明 agent 在远端跑，本机并没有 */
+const REMOTE_LAUNCHERS = new Set(['ssh', 'wsl', 'plink', 'mosh', 'et'])
+
+export function isAgentProcessRecord(record: ProcessRecord): boolean {
+  if (REMOTE_LAUNCHERS.has(processToken(record.Name || ''))) return false
+  return isProcessRecordMatch(record, 'claude') || isProcessRecordMatch(record, 'codex')
+}
+
+/** `pgrep -la` 的一行（"PID CMD ARGS…"）是否是本地 agent；远程启动器同样排除 */
+export function isAgentPgrepLine(line: string): boolean {
+  const parts = line.trim().split(/\s+/)
+  if (parts.length < 2) return false
+  if (REMOTE_LAUNCHERS.has(processToken(parts[1]))) return false
+  return /(?:^|\s)(?:claude|claude-internal|codex|codex-internal)(?:\s|$)/i.test(line)
+}

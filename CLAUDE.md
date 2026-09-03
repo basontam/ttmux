@@ -116,6 +116,7 @@ Each feature module exports a `setup*IPC()` function that registers `ipcMain.han
 | `session.ts` | Saves/loads workspace layout to Electron's userData path (`sessions/session.json`) |
 | `filesystem.ts` | File tree, git diff/status/branch, directory picker |
 | `appMenu.ts` | Native app menu (File/Edit/View/Window/Help) + recent folders list |
+| `agentProcess.ts` | Pure helpers deciding whether a process record / pgrep line is a local Claude/Codex agent (remote launchers such as ssh excluded) |
 
 ### Renderer Architecture (`src/renderer/`)
 

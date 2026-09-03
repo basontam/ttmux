@@ -12,7 +12,7 @@ import { parseRelayPayload, applyRelayPayload } from './usageRelay'
 /** 远端（SSH）monitor 超过这么久没有收到回传就视为会话已结束 */
 export const REMOTE_STALE_MS = 30 * 60 * 1000
 
-/** 远端会话最近一次回传在此窗口内时，本地 bind 不得抢占（`ssh -t host claude` 的命令行含 claude，本地进程树探测会为真） */
+/** 远端会话最近一次回传在此窗口内时，本地 bind 不得抢占；首要防线是 agentProcess.ts 里对远程启动器（ssh/wsl/…）的排除，此宽限是纵深防御 */
 export const REMOTE_BIND_GRACE_MS = 60 * 1000
 
 export interface ClaudeState {

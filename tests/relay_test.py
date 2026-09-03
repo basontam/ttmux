@@ -98,6 +98,13 @@ class RelayStatusTest(unittest.TestCase):
             run_relay(raw, home)
             self.assertTrue(os.path.exists(cache_file(home, 'sess-123')))
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX permissions')
+    def test_usage_dir_is_owner_only(self):
+        with tempfile.TemporaryDirectory() as home:
+            run_relay(STATUS_INPUT, home)
+            mode = os.stat(os.path.join(home, '.ttmux', 'usage')).st_mode & 0o777
+            self.assertEqual(mode, 0o700)
+
 
 class RelayHookTest(unittest.TestCase):
     def test_hook_prints_only_terminal_sequence_json(self):
@@ -163,6 +170,20 @@ class RelayHookTest(unittest.TestCase):
             raw['transcript_path'] = os.path.join(home, 'missing.jsonl')
             p, _ = decode_stdout_frame(run_relay(raw, home).stdout)
             self.assertNotIn('ctx', p)
+
+    def test_partial_transcript_usage_keeps_cached_numbers(self):
+        with tempfile.TemporaryDirectory() as home:
+            run_relay(STATUS_INPUT, home)
+            transcript = write_transcript(home, [
+                {"type": "assistant", "isSidechain": False,
+                 "message": {"usage": {"input_tokens": 9, "cache_creation_input_tokens": 13046}}},
+            ])
+            raw = dict(PRE_TOOL_INPUT)
+            raw['transcript_path'] = transcript
+            p, _ = decode_stdout_frame(run_relay(raw, home).stdout)
+            self.assertEqual(p['ctx']['input'], 9)
+            self.assertEqual(p['ctx']['cache_read'], 26351)
+            self.assertEqual(p['ctx']['used_pct'], 3.9)
 
     def test_todowrite_carries_trimmed_todos(self):
         with tempfile.TemporaryDirectory() as home:

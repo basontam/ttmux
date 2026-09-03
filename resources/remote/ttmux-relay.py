@@ -139,7 +139,7 @@ def transcript_usage(path):
         size = os.path.getsize(path)
         with open(path, 'rb') as f:
             f.seek(max(0, size - TAIL_BYTES))
-            chunk = f.read()
+            chunk = f.read(TAIL_BYTES)
     except OSError:
         return None
     for line in reversed(chunk.split(b'\n')):
@@ -188,6 +188,7 @@ def event_payload(kind, raw):
         if key in cached:
             p[key] = cached[key]
     fresh = transcript_usage(raw.get('transcript_path'))
+    fresh = {k: v for k, v in (fresh or {}).items() if v is not None}
     if fresh:
         ctx = dict(p.get('ctx') or {})
         ctx.update(fresh)
@@ -329,6 +330,7 @@ def main(argv):
     if kind == 'status':
         usage = usage_from_status(raw)
         try:
+            os.makedirs(usage_dir(), 0o700, exist_ok=True)
             write_json_atomic(_sid_file(_s(raw.get('session_id'), 64)), usage)
         except OSError as e:
             debug('cache write failed: %s' % e)

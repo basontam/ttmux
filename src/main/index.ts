@@ -21,6 +21,7 @@ import { setupQuakeHotkey, teardownQuakeHotkey } from './hotkey'
 import { mlog } from './log'
 import { buildInstallCommand } from './usageRelay'
 import relaySource from '../../resources/remote/ttmux-relay.py?raw'
+import { type ProcessRecord, isProcessRecordMatch, isAgentProcessRecord, isAgentPgrepLine } from './agentProcess'
 
 // 退出标志 — 区分"关闭窗口到托盘"和"真正退出"
 let isQuitting = false
@@ -42,13 +43,6 @@ app.on('before-quit', () => {
 const ptyProcesses = new Map<number, pty.IPty>()
 let nextPtyId = 1
 
-interface ProcessRecord {
-  ProcessId?: number
-  ParentProcessId?: number
-  Name?: string
-  CommandLine?: string
-}
-
 let windowsProcessSnapshot: ProcessRecord[] = []
 let windowsProcessSnapshotAt = 0
 let windowsProcessSnapshotPromise: Promise<ProcessRecord[]> | null = null
@@ -65,29 +59,6 @@ function runProcessCommand(file: string, args: string[], timeout: number): Promi
       resolve(error ? '' : String(stdout || ''))
     })
   })
-}
-
-function processToken(token: string): string {
-  return token
-    .replace(/^['"]|['"]$/g, '')
-    .replace(/[),;]+$/g, '')
-    .split(/[\\/]/).pop()!
-    .replace(/\.(?:exe|cmd|bat|js)$/i, '')
-    .toLowerCase()
-}
-
-function isProcessRecordMatch(record: ProcessRecord, processName: string): boolean {
-  const normalizedName = processName.toLowerCase()
-  const names = new Set([normalizedName])
-  if (normalizedName === 'claude' || normalizedName === 'codex') {
-    names.add(`${normalizedName}-internal`)
-  }
-  return [record.Name || '', record.CommandLine || '']
-    .some(value => value.split(/\s+/).some(token => names.has(processToken(token))))
-}
-
-function isAgentProcessRecord(record: ProcessRecord): boolean {
-  return isProcessRecordMatch(record, 'claude') || isProcessRecordMatch(record, 'codex')
 }
 
 function readWindowsProcesses(): Promise<ProcessRecord[]> {
@@ -154,7 +125,7 @@ async function hasAgentDescendant(rootPid: number): Promise<boolean> {
     return await hasWindowsDescendant(rootPid, isAgentProcessRecord)
   }
   const output = await runProcessCommand('pgrep', ['-P', String(rootPid), '-la'], 3000)
-  return /(?:^|\s)(?:claude|claude-internal|codex|codex-internal)(?:\s|$)/i.test(output)
+  return output.split('\n').some(isAgentPgrepLine)
 }
 
 /**
