@@ -145,5 +145,41 @@ class RelayFramingTest(unittest.TestCase):
         os.unlink(tty.name)
 
 
+class RelayInstallTest(unittest.TestCase):
+    def _run_install(self, home):
+        env = dict(os.environ, HOME=home)
+        return subprocess.run([sys.executable, RELAY, '--install'], capture_output=True, env=env, timeout=10)
+
+    def test_install_writes_statusline_and_hooks(self):
+        with tempfile.TemporaryDirectory() as home:
+            proc = self._run_install(home)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(os.path.exists(os.path.join(home, '.ttmux', 'ttmux-relay.py')))
+            with open(os.path.join(home, '.claude', 'settings.json')) as f:
+                s = json.load(f)
+            cmd = 'python3 ' + os.path.join(home, '.ttmux', 'ttmux-relay.py')
+            self.assertEqual(s['statusLine'], {'type': 'command', 'command': cmd})
+            for ev in ('UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop'):
+                self.assertEqual(s['hooks'][ev], [{'hooks': [{'type': 'command', 'command': cmd}]}])
+
+    def test_install_is_idempotent_and_preserves_existing(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, '.claude'))
+            existing = {
+                'model': 'opus',
+                'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'echo done'}]}]},
+            }
+            with open(os.path.join(home, '.claude', 'settings.json'), 'w') as f:
+                json.dump(existing, f)
+            self._run_install(home)
+            self._run_install(home)
+            with open(os.path.join(home, '.claude', 'settings.json')) as f:
+                s = json.load(f)
+            self.assertEqual(s['model'], 'opus')
+            self.assertEqual(len(s['hooks']['Stop']), 2)
+            self.assertEqual(s['hooks']['Stop'][0]['hooks'][0]['command'], 'echo done')
+            self.assertEqual(len(s['hooks']['PreToolUse']), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
