@@ -21,7 +21,7 @@ import { setupQuakeHotkey, teardownQuakeHotkey } from './hotkey'
 import { mlog } from './log'
 import { buildInstallCommand } from './usageRelay'
 import relaySource from '../../resources/remote/ttmux-relay.py?raw'
-import { type ProcessRecord, isProcessRecordMatch, isAgentProcessRecord, isAgentPgrepLine } from './agentProcess'
+import { type ProcessRecord, isProcessRecordMatch, isAgentProcessRecord, isAgentPgrepLine, isRemoteLauncherRecord, isRemoteLauncherPgrepLine } from './agentProcess'
 
 // 退出标志 — 区分"关闭窗口到托盘"和"真正退出"
 let isQuitting = false
@@ -336,6 +336,21 @@ ipcMain.handle('pty:isAgentRunning', async (_event, id: number) => {
   if (!proc) return false
   try {
     return await hasAgentDescendant(proc.pid)
+  } catch {
+    return false
+  }
+})
+
+// 远端会话所在 pane 里是否还有 ssh 之类的远程启动器进程；ssh 退出后 ClaudeUsageBar 据此立即解绑远端 monitor
+ipcMain.handle('pty:isRemoteLaunched', async (_event, id: number) => {
+  const proc = ptyProcesses.get(id)
+  if (!proc) return false
+  try {
+    if (process.platform === 'win32') {
+      return await hasWindowsDescendant(proc.pid, isRemoteLauncherRecord)
+    }
+    const output = await runProcessCommand('pgrep', ['-P', String(proc.pid), '-la'], 3000)
+    return output.split('\n').some(isRemoteLauncherPgrepLine)
   } catch {
     return false
   }

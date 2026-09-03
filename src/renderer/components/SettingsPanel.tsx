@@ -67,7 +67,7 @@ export default function SettingsPanel({ onClose }: Props) {
   // 不能混在「保存后统一生效」的 config 表单里
   const [hotkeyInput, setHotkeyInput] = useState('')
   const [hotkeyMsg, setHotkeyMsg] = useState('')
-  const [relayCopied, setRelayCopied] = useState(false)
+  const [relayStatus, setRelayStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
 
   useEffect(() => {
     if (window.ttmux?.config?.load) {
@@ -328,16 +328,20 @@ export default function SettingsPanel({ onClose }: Props) {
                 try {
                   const cmd = await window.ttmux.relay.installCommand()
                   await navigator.clipboard.writeText(cmd)
-                  setRelayCopied(true)
-                  setTimeout(() => setRelayCopied(false), 2000)
-                } catch {}
+                  setRelayStatus('copied')
+                  setTimeout(() => setRelayStatus('idle'), 2000)
+                } catch (e) {
+                  console.warn('[relay] install command failed:', e)
+                  setRelayStatus('failed')
+                  setTimeout(() => setRelayStatus('idle'), 2000)
+                }
               }}
               className="w-full px-3 py-1.5 text-xs bg-surface text-accent rounded-lg hover:bg-surface-hover border border-dashed border-border-subtle"
             >
-              {relayCopied ? '已复制到剪贴板' : '复制远端安装命令'}
+              {relayStatus === 'copied' ? '已复制到剪贴板' : relayStatus === 'failed' ? '复制失败（见控制台）' : '复制远端安装命令'}
             </button>
             <div className="text-[10px] text-text-placeholder">
-              需要服务器上有 python3；只对交互式 claude 会话生效（<code className="text-accent">claude -p</code> 不回传）。排查：在服务器上设置 <code className="text-accent">TTMUX_RELAY_DEBUG=/tmp/ttmux-relay.log</code> 后重开 claude。卸载：<code className="text-accent">python3 ~/.ttmux/ttmux-relay.py --uninstall</code>。
+              需要服务器上有 python3；只对交互式 claude 会话生效（<code className="text-accent">claude -p</code> 不回传）。排查：在服务器上设置 <code className="text-accent">TTMUX_RELAY_DEBUG=/tmp/ttmux-relay.log</code> 后重开 claude。卸载：<code className="text-accent">python3 ~/.ttmux/ttmux-relay.py --uninstall</code>。服务器上若在 tmux 里运行 claude，需先在 tmux 里执行 <code className="text-accent">set -g allow-passthrough on</code>。
             </div>
           </Section>
 

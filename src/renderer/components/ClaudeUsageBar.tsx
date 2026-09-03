@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react'
+﻿import React, { useEffect, useRef, useState } from 'react'
 
 interface ClaudeState {
   sessionId: string | null
@@ -34,6 +34,8 @@ interface Props {
 
 export default function ClaudeUsageBar({ paneId, ptyId, cwd }: Props) {
   const [state, setState] = useState<ClaudeState | null>(null)
+  const stateRef = useRef<ClaudeState | null>(null)
+  stateRef.current = state
 
   // 只有当前 pane 的 PTY 子进程树里确实运行了 Agent，才绑定会话监控。
   useEffect(() => {
@@ -58,6 +60,12 @@ export default function ClaudeUsageBar({ paneId, ptyId, cwd }: Props) {
             monitorBound = false
             await window.ttmux.claude.unbind(paneId)
             if (!cancelled) setState(null)
+            return
+          }
+          // 远端会话：ssh 等远程启动器已经退出 → 立即解绑，避免退出 ssh 后旧用量挂 30 分钟
+          if (stateRef.current?.source === 'remote' && window.ttmux.pty.isRemoteLaunched) {
+            const alive = await window.ttmux.pty.isRemoteLaunched(ptyId)
+            if (!alive && !cancelled) await window.ttmux.claude.unbind(paneId)
           }
           return
         }

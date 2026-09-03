@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isAgentProcessRecord, isAgentPgrepLine, processToken } from '../src/main/agentProcess'
+import { isAgentProcessRecord, isAgentPgrepLine, processToken, isRemoteLauncherRecord, isRemoteLauncherPgrepLine } from '../src/main/agentProcess'
 
 describe('agent process detection', () => {
   it('matches claude/codex by image name and by shim path in the command line', () => {
@@ -25,5 +25,14 @@ describe('agent process detection', () => {
   it('processToken strips path, extension and trailing punctuation', () => {
     expect(processToken('C:\\x\\claude.cmd;')).toBe('claude')
     expect(processToken('/usr/local/bin/codex')).toBe('codex')
+  })
+
+  it('recognises remote launcher processes themselves', () => {
+    expect(isRemoteLauncherRecord({ Name: 'ssh.exe', CommandLine: 'ssh myserver' })).toBe(true)
+    expect(isRemoteLauncherRecord({ Name: 'wsl.exe', CommandLine: 'wsl' })).toBe(true)
+    expect(isRemoteLauncherRecord({ Name: 'powershell.exe', CommandLine: 'powershell' })).toBe(false)
+    expect(isRemoteLauncherPgrepLine('4242 ssh -t myserver claude')).toBe(true)
+    expect(isRemoteLauncherPgrepLine('4243 claude')).toBe(false)
+    expect(isRemoteLauncherPgrepLine('')).toBe(false)
   })
 })

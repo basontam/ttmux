@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'fs'
+import { fileURLToPath } from 'url'
 import { parseRelayPayload, applyRelayPayload, buildInstallCommand, MAX_RELAY_JSON } from '../src/main/usageRelay'
 import type { RelayPayload } from '../src/main/usageRelay'
 import type { ClaudeState } from '../src/main/claudeMonitor'
@@ -94,6 +96,8 @@ describe('applyRelayPayload', () => {
     expect(s.inputTokens).toBe(2)
     expect(s.outputTokens).toBe(4521)
     expect(s.hookCostUsd).toBe(0.1234)
+    expect(s.cacheReadTokens).toBe(26351)
+    expect(s.cacheCreationTokens).toBe(13046)
     expect(s.rateLimits).toEqual({
       fiveHour: { usedPct: 12, resetsAt: 1725360000 },
       sevenDay: { usedPct: 34, resetsAt: 1725900000 },
@@ -172,5 +176,13 @@ describe('buildInstallCommand', () => {
 
   it('refuses a script containing the heredoc terminator', () => {
     expect(() => buildInstallCommand('TTMUX_RELAY_EOF')).toThrow()
+  })
+
+  it('the shipped relay script passes the heredoc guard and is inlined whole', () => {
+    const src = readFileSync(fileURLToPath(new URL('../resources/remote/ttmux-relay.py', import.meta.url)), 'utf-8')
+    const cmd = buildInstallCommand(src)
+    expect(cmd).toContain('def install()')
+    expect(cmd).toContain('def uninstall()')
+    expect(cmd.trimEnd().endsWith('python3 ~/.ttmux/ttmux-relay.py --install')).toBe(true)
   })
 })

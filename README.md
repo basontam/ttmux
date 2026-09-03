@@ -56,7 +56,7 @@
 1. 设置 → 远端用量中继 → 复制远端安装命令。
 2. 在已 ssh 到服务器的终端里粘贴执行（需要 python3）。它会把 `~/.ttmux/ttmux-relay.py` 配置为 Claude Code 的 statusline 命令和 UserPromptSubmit / PreToolUse / PostToolUse / Stop 四个 hook。
 3. 之后在该服务器上运行 `claude`，状态栏出现 `@<主机名>` 与 `5h xx%`，悬浮球 hover 面板可看到该会话。
-4. 只对交互式 claude 会话生效；排查时在服务器上设置 `TTMUX_RELAY_DEBUG=/tmp/ttmux-relay.log`；卸载 `python3 ~/.ttmux/ttmux-relay.py --uninstall`（会还原安装前的 statusLine）。
+4. 只对交互式 claude 会话生效；排查时在服务器上设置 `TTMUX_RELAY_DEBUG=/tmp/ttmux-relay.log`；卸载 `python3 ~/.ttmux/ttmux-relay.py --uninstall`（会还原安装前的 statusLine）。服务器上若在 tmux 里运行 claude，需先 `tmux set -g allow-passthrough on`。
 
 原理：Claude Code 以无控制终端的方式运行 statusline 与 hook，脚本不能直接写终端；statusline 只把用量缓存到 `~/.ttmux/usage/<session_id>.json`，四个 hook 读缓存、从 transcript 尾部刷新上下文数，再通过 Claude Code 的 hook 输出字段 `terminalSequence` 发出 `OSC 777` 帧，经 SSH 回到本地 xterm.js 解析后注入现有用量管线。通道内容视为不可信数据，只用于显示，审批不走此通道。
 

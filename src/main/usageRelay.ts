@@ -119,6 +119,8 @@ export function applyRelayPayload(state: ClaudeState, p: RelayPayload): void {
       state.contextTokens = current
       state.inputTokens = c.input ?? 0
     }
+    if (c.cache_read != null) state.cacheReadTokens = c.cache_read
+    if (c.cache_create != null) state.cacheCreationTokens = c.cache_create
     if (c.out_total != null) state.outputTokens = c.out_total
     // 配额窗口过期后 Claude Code 会不再上报该窗口 → 这里同步清掉，避免陈旧的 5h/7d 一直挂着
     const rl: NonNullable<ClaudeState['rateLimits']> = {}

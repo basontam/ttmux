@@ -8,6 +8,7 @@ export type PtyApi = {
   kill: (id: number) => Promise<void>
   isProcessRunning: (id: number, processName: string) => Promise<boolean>
   isAgentRunning: (id: number) => Promise<boolean>
+  isRemoteLaunched: (id: number) => Promise<boolean>
   onData: (callback: (id: number, data: string) => void) => void
   onExit: (callback: (id: number, exitCode: number) => void) => void
 }
@@ -32,6 +33,7 @@ contextBridge.exposeInMainWorld('ttmux', {
       ipcRenderer.invoke('pty:isProcessRunning', id, processName),
     isAgentRunning: (id: number) =>
       ipcRenderer.invoke('pty:isAgentRunning', id),
+    isRemoteLaunched: (id: number) => ipcRenderer.invoke('pty:isRemoteLaunched', id),
     onData: (callback: (id: number, data: string) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, id: number, data: string) => callback(id, data)
       ipcRenderer.on('pty:data', handler)

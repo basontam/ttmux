@@ -42,3 +42,14 @@ export function isAgentPgrepLine(line: string): boolean {
   if (REMOTE_LAUNCHERS.has(processToken(parts[1]))) return false
   return /(?:^|\s)(?:claude|claude-internal|codex|codex-internal)(?:\s|$)/i.test(line)
 }
+
+/** 进程记录是否是远程启动器（ssh/wsl/plink/mosh/et）本身 */
+export function isRemoteLauncherRecord(record: ProcessRecord): boolean {
+  return REMOTE_LAUNCHERS.has(processToken(record.Name || ''))
+}
+
+/** `pgrep -la` 的一行是否是远程启动器进程 */
+export function isRemoteLauncherPgrepLine(line: string): boolean {
+  const parts = line.trim().split(/\s+/)
+  return parts.length >= 2 && REMOTE_LAUNCHERS.has(processToken(parts[1]))
+}
