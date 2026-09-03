@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -255,7 +256,8 @@ class RelayInstallTest(unittest.TestCase):
             return json.load(f)
 
     def _cmd(self, home):
-        return 'python3 ' + os.path.join(home, '.ttmux', 'ttmux-relay.py')
+        # 与脚本的 our_command() 一致：Windows 临时目录含反斜杠/冒号时会被 shlex.quote 加引号
+        return 'python3 ' + shlex.quote(os.path.join(home, '.ttmux', 'ttmux-relay.py'))
 
     def test_install_writes_statusline_and_hooks(self):
         with tempfile.TemporaryDirectory() as home:
