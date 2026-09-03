@@ -456,6 +456,8 @@ export default function App() {
     if (pane?.ptyId != null) {
       try { window.ttmux.pty.kill(pane.ptyId) } catch {}
     }
+    // 远端 monitor 没有本地 agent 进程可探测，关 pane 时显式解绑，避免悬浮球残留
+    try { window.ttmux.claude.unbind(paneId).catch(() => {}) } catch {}
     setWorkspaces(prev => prev.map(ws => {
       if (ws.id !== activeWorkspaceId) return ws
       const result = removeLeaf(ws.splits, paneId)
