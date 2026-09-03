@@ -352,7 +352,8 @@ ipcMain.handle('pty:isRemoteLaunched', async (_event, id: number) => {
     const output = await runProcessCommand('pgrep', ['-P', String(proc.pid), '-la'], 3000)
     return output.split('\n').some(isRemoteLauncherPgrepLine)
   } catch {
-    return false
+    // 探测失败（pgrep 缺失/超时等）不能当成"ssh 已退出"，否则会误解绑仍在活动的远端会话
+    return true
   }
 })
 
