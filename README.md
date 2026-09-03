@@ -49,6 +49,16 @@
 - **实时监控** — 状态栏显示：模型名、上下文占用率（进度条）、累计输出 token、当前工具调用、Todo 进度、消耗金额
 - **悬浮球** — 全局置顶的上下文水位指示 + 工具审批弹窗（显示具体 bash 命令或文件路径）
 - **Session Auto-Resume** — 启动 ttmux 时自动恢复上次的全部工作区布局
+- **远端用量回传** — ssh 到服务器后跑的 Claude Code，其上下文占用 / 成本 / 5h·7d 配额经终端流回传到状态栏与悬浮球
+
+### 远端用量（SSH）
+
+1. 设置 → 远端用量中继 → 复制远端安装命令。
+2. 在已 ssh 到服务器的终端里粘贴执行（需要 python3）。它会把 `~/.ttmux/ttmux-relay.py` 配置为 Claude Code 的 statusline 命令和 UserPromptSubmit / PreToolUse / PostToolUse / Stop 四个 hook。
+3. 之后在该服务器上运行 `claude`，状态栏出现 `@<主机名>` 与 `5h xx%`，悬浮球 hover 面板可看到该会话。
+4. 服务器上若使用 tmux，需先 `tmux set -g allow-passthrough on`。mosh 不透传该转义序列，暂不支持。
+
+原理：中继脚本把精简的用量 JSON 以 `OSC 7777` 转义序列写到 `/dev/tty`，经 SSH 回到本地 xterm.js，由 ttmux 解析后注入现有用量管线。通道内容视为不可信数据，只用于显示，审批不走此通道。
 
 ### 界面
 

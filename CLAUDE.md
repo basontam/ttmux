@@ -86,7 +86,7 @@ npm run package:installer
 build_exe.bat
 ```
 
-There is no test suite currently configured.
+Unit tests: `npm test` (vitest, `tests/*.test.ts`) and `npm run test:relay` (Python unittest for the remote relay script).
 
 ## Architecture
 
@@ -115,7 +115,6 @@ Each feature module exports a `setup*IPC()` function that registers `ipcMain.han
 | `config.ts` | Reads/writes `~/.ttmux/config.json` (font, shell, theme, custom commands) |
 | `session.ts` | Saves/loads workspace layout to Electron's userData path (`sessions/session.json`) |
 | `filesystem.ts` | File tree, git diff/status/branch, directory picker |
-| `ssh.ts` | SSH connections via `ssh2` library |
 | `appMenu.ts` | Native app menu (File/Edit/View/Window/Help) + recent folders list |
 
 ### Renderer Architecture (`src/renderer/`)
@@ -148,6 +147,7 @@ type SplitNode =
 4. Every 1 second, it broadcasts all monitor states via `claude:update` IPC event
 5. `ClaudeUsageBar` subscribes and renders the latest state
 6. Hook data from `%TEMP%/ccmux_hud.json` is merged in for more accurate context window percentages
+7. Remote (SSH) sessions: `resources/remote/ttmux-relay.py` on the server emits OSC 7777 frames to `/dev/tty`; `TerminalPane` decodes them (`utils/ttmuxOsc.ts`) and calls `claude:ingest`, which creates a `source: 'remote'` monitor in `claudeMonitor.ts` (parsing/mapping in `usageRelay.ts`, no local file access, 30-minute staleness)
 
 ### Theming
 
