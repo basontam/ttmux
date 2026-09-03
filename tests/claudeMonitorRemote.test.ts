@@ -31,7 +31,10 @@ describe('claudeMonitor remote ingest', () => {
     handlers.clear()
     setupClaudeMonitorIPC()
   })
-  afterEach(() => {
+  afterEach(async () => {
+    for (const id of [7, 8, 9, 10, 11, 12]) {
+      await handlers.get('claude:unbind')?.({}, id)
+    }
     vi.clearAllTimers()
     vi.useRealTimers()
   })
