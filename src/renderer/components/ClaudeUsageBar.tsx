@@ -18,6 +18,12 @@ interface ClaudeState {
   hookCostUsd?: number
   todos: { content: string; status: string }[]
   gitBranch: string | null
+  source?: 'local' | 'remote'
+  host?: string
+  rateLimits?: {
+    fiveHour?: { usedPct: number; resetsAt: number | null }
+    sevenDay?: { usedPct: number; resetsAt: number | null }
+  }
 }
 
 interface Props {
@@ -46,11 +52,13 @@ export default function ClaudeUsageBar({ paneId, ptyId, cwd }: Props) {
         const agentRunning = await window.ttmux.pty.isAgentRunning(ptyId)
         if (cancelled) return
         if (!agentRunning) {
+          // 只回收本 pane 自己绑定过的本地 monitor；远端（SSH）会话的状态来自
+          // claude:update 广播，这里不能清空，否则每秒都会把远端用量抹掉
           if (monitorBound) {
             monitorBound = false
             await window.ttmux.claude.unbind(paneId)
+            if (!cancelled) setState(null)
           }
-          if (!cancelled) setState(null)
           return
         }
 
@@ -117,6 +125,11 @@ export default function ClaudeUsageBar({ paneId, ptyId, cwd }: Props) {
         </span>
       )}
 
+      {/* 远端会话：主机名 */}
+      {state.host && (
+        <span className="text-text-muted" title="经 SSH 回传的远端会话">@{state.host}</span>
+      )}
+
       {/* 上下文使用 */}
       <span className={`flex items-center gap-1 ${ctxColor}`} title={`${state.contextTokens.toLocaleString()} / ${ctxLimit.toLocaleString()} tokens`}>
         <span className="inline-flex items-center gap-px">
@@ -146,6 +159,16 @@ export default function ClaudeUsageBar({ paneId, ptyId, cwd }: Props) {
       {/* Cost */}
       {state.hookCostUsd != null && (
         <span className="text-yellow-300">${state.hookCostUsd.toFixed(2)}</span>
+      )}
+
+      {/* 账号级配额（仅远端回传时有） */}
+      {state.rateLimits?.fiveHour && (
+        <span
+          className={state.rateLimits.fiveHour.usedPct > 90 ? 'text-red-400' : state.rateLimits.fiveHour.usedPct > 70 ? 'text-yellow-400' : 'text-text-muted'}
+          title={`5 小时窗口已用 ${state.rateLimits.fiveHour.usedPct.toFixed(0)}%${state.rateLimits.sevenDay ? `\n7 天窗口已用 ${state.rateLimits.sevenDay.usedPct.toFixed(0)}%` : ''}`}
+        >
+          5h {state.rateLimits.fiveHour.usedPct.toFixed(0)}%
+        </span>
       )}
 
       {/* Session ID (短) */}
