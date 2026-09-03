@@ -133,7 +133,7 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', t)
   }, [])
 
-  // ─── 会话持久化：启动时恢复工作区 ───
+  // ─── 会话持久化：启动时恢复工作区布局，不自动认领外部 Agent 会话 ───
   useEffect(() => {
     if (!window.ttmux?.session?.load) {
       setSessionLoaded(true)
@@ -182,30 +182,11 @@ export default function App() {
           restoredPanes.forEach((v, k) => merged.set(k, v))
           return merged
         })
-        // 批量获取每个 workspace 的 lastSession 摘要
-        if (window.ttmux?.vault?.findSessionByCwd) {
-          const updates: Array<{ wsId: number; session: any }> = []
-          for (const ws of restoredWs) {
-            if (!ws.cwd) continue
-            try {
-              const session = await window.ttmux.vault.findSessionByCwd(ws.cwd)
-              if (session) updates.push({ wsId: ws.id, session })
-            } catch {}
-          }
-          if (updates.length > 0) {
-            setWorkspaces(prev => prev.map(ws => {
-              const match = updates.find(u => u.wsId === ws.id)
-              return match ? { ...ws, lastSession: match.session } : ws
-            }))
-          }
-        }
       }
       setSessionLoaded(true)
     }).catch(() => { setSessionLoaded(true) })
   }, [])
 
-  // ─── 惰性恢复：PTY 就绪 + lastSession 就绪时自动 resume ───
-  const resumedWsRef = useRef(new Set<number>())
   const readyPtysRef = useRef(new Map<number, number>()) // paneId → ptyId
   const workspacesRef = useRef(workspaces)
   useEffect(() => { workspacesRef.current = workspaces }, [workspaces])
@@ -307,56 +288,40 @@ export default function App() {
     return () => { cancelled = true; clearInterval(timer) }
   }, [])
 
-  const tryResumeWs = useCallback(async (paneId: number) => {
-    const ptyId = readyPtysRef.current.get(paneId)
-    if (ptyId == null) return
-    const ws = workspacesRef.current.find(w => collectLeafPaneIds(w.splits).includes(paneId))
-    if (!ws?.lastSession?.sessionId || !ws.cwd) return
-    if (resumedWsRef.current.has(ws.id)) return
-    resumedWsRef.current.add(ws.id)
-
-    // 确定 agent 命令名 — 根据 lastSession 的 agentVariant 或 defaultAgent
-    const agentVariant = (ws.lastSession as any)?.agentVariant || defaultAgent
-    const isCodex = agentVariant.includes('codex')
-
-    // 幂等检测：检查对应 agent 是否已在运行
-    try {
-      const processName = isCodex ? 'codex' : 'claude'
-      const isRunning = await window.ttmux.pty.isProcessRunning(ptyId, processName)
-      if (isRunning) return
-    } catch {}
-
-    // 等待 shell 就绪（PowerShell 初始化需要时间）
-    await new Promise(r => setTimeout(r, 800))
-
-    // cd + resume
-    const isWindows = navigator.platform.toLowerCase().includes('win')
-    const cdCmd = isWindows ? `cd /d "${ws.cwd}"\r` : `cd "${ws.cwd}"\r`
-    window.ttmux.pty.write(ptyId, cdCmd)
-    setTimeout(() => {
-      const resumeCmd = `${agentVariant} --resume ${ws.lastSession!.sessionId}\r`
-      window.ttmux.pty.write(ptyId, resumeCmd)
-    }, 300)
-  }, [])
-
   // 监听 pty-ready 事件
   useEffect(() => {
     const handlePtyReady = (e: Event) => {
       const detail = (e as CustomEvent).detail
       if (!detail?.paneId || !detail?.ptyId) return
       readyPtysRef.current.set(detail.paneId, detail.ptyId)
-      tryResumeWs(detail.paneId)
+      setPanes(prev => {
+        const pane = prev.get(detail.paneId)
+        if (!pane || pane.ptyId === detail.ptyId) return prev
+        const next = new Map(prev)
+        next.set(detail.paneId, { ...pane, ptyId: detail.ptyId })
+        return next
+      })
+    }
+    const handlePtyExit = (ptyId: number) => {
+      for (const [paneId, readyPtyId] of readyPtysRef.current) {
+        if (readyPtyId !== ptyId) continue
+        readyPtysRef.current.delete(paneId)
+        setPanes(prev => {
+          const pane = prev.get(paneId)
+          if (!pane || pane.ptyId !== ptyId) return prev
+          const next = new Map(prev)
+          next.set(paneId, { ...pane, ptyId: null })
+          return next
+        })
+      }
     }
     window.addEventListener('ttmux:pty-ready', handlePtyReady)
-    return () => window.removeEventListener('ttmux:pty-ready', handlePtyReady)
-  }, [tryResumeWs])
-
-  // 当 workspaces 更新（lastSession 填充）时，重试所有已就绪的 PTY
-  useEffect(() => {
-    for (const [paneId] of readyPtysRef.current) {
-      tryResumeWs(paneId)
+    const offPtyExit = window.ttmux?.pty?.onExit(handlePtyExit)
+    return () => {
+      window.removeEventListener('ttmux:pty-ready', handlePtyReady)
+      offPtyExit?.()
     }
-  }, [workspaces, tryResumeWs])
+  }, [])
 
   // ─── 渐进初始化：活跃 workspace 就绪后，逐个激活其余 workspace（每个间隔 800ms）───
   useEffect(() => {
@@ -365,7 +330,9 @@ export default function App() {
     let idx = 0
     const timer = setInterval(() => {
       if (idx >= inactive.length) { clearInterval(timer); return }
-      setInitializedWsIds(prev => new Set(prev).add(inactive[idx].id))
+      // 先固定当前 ID，再交给 React 异步执行，避免 idx++ 后闭包读到越界项。
+      const workspaceId = inactive[idx].id
+      setInitializedWsIds(prev => new Set(prev).add(workspaceId))
       idx++
     }, 800)
     return () => clearInterval(timer)
@@ -654,7 +621,7 @@ export default function App() {
     const sessionId: string = session.sessionId
     // 优先用会话自身的 agentVariant，回退到 defaultAgent
     const cmdName: string = session.agentVariant || defaultAgent
-    const resumeCmd = `${cmdName} --resume ${sessionId}`
+    const resumeCmd = buildResumeCommand(cmdName, sessionId)
 
     const currentCwd = activeWorkspace?.cwd || ''
     const isSameFolder = currentCwd && folder.replace(/[\\/]+$/, '').toLowerCase() === currentCwd.replace(/[\\/]+$/, '').toLowerCase()
@@ -678,10 +645,6 @@ export default function App() {
         detail: { paneId: currentPaneId, cwd: folder, initCmd }
       }))
 
-      // 延迟 rescan 让 ClaudeUsageBar 刷新
-      setTimeout(() => {
-        try { window.ttmux?.claude?.bind(currentPaneId, folder) } catch {}
-      }, 2000)
     } else {
       // 不同目录且当前 workspace 已有内容：新开 workspace
       const wsName = folder.split(/[\\/]/).pop() || `Workspace ${workspaces.length + 1}`
@@ -703,9 +666,6 @@ export default function App() {
         if (detail.ptyId != null) {
           setTimeout(() => {
             try { window.ttmux.pty.write(detail.ptyId, `${resumeCmd}\r`) } catch {}
-            setTimeout(() => {
-              try { window.ttmux?.claude?.bind(targetPaneId, folder) } catch {}
-            }, 2000)
           }, 200)
         }
       }
@@ -1172,6 +1132,7 @@ export default function App() {
       {/* Claude 用量状态栏 */}
       <ClaudeUsageBar
         paneId={activeWorkspace.activePaneId}
+        ptyId={panes.get(activeWorkspace.activePaneId)?.ptyId ?? null}
         cwd={panes.get(activeWorkspace.activePaneId)?.cwd || activeWorkspace.cwd || ''}
       />
 
@@ -1220,6 +1181,13 @@ export default function App() {
     </div>
     </ThemeContext.Provider>
   )
+}
+
+function buildResumeCommand(agent: string, sessionId: string): string {
+  // Claude 使用 --resume 选项；当前 Codex CLI 使用 resume 子命令。
+  return agent.toLowerCase().includes('codex')
+    ? `${agent} resume ${sessionId}`
+    : `${agent} --resume ${sessionId}`
 }
 
 function createWorkspace(name: string, uuid?: string): Workspace {

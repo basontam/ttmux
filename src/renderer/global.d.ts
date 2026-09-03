@@ -10,6 +10,7 @@ declare global {
         resize: (id: number, cols: number, rows: number) => Promise<void>
         kill: (id: number) => Promise<void>
         isProcessRunning: (id: number, processName: string) => Promise<boolean>
+        isAgentRunning: (id: number) => Promise<boolean>
         onData: (cb: (id: number, data: string) => void) => () => void
         onExit: (cb: (id: number, exitCode: number) => void) => () => void
       }

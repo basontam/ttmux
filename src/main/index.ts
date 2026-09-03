@@ -40,6 +40,121 @@ app.on('before-quit', () => {
 const ptyProcesses = new Map<number, pty.IPty>()
 let nextPtyId = 1
 
+interface ProcessRecord {
+  ProcessId?: number
+  ParentProcessId?: number
+  Name?: string
+  CommandLine?: string
+}
+
+let windowsProcessSnapshot: ProcessRecord[] = []
+let windowsProcessSnapshotAt = 0
+let windowsProcessSnapshotPromise: Promise<ProcessRecord[]> | null = null
+const WINDOWS_PROCESS_CACHE_MS = 1500
+
+function runProcessCommand(file: string, args: string[], timeout: number): Promise<string> {
+  const { execFile } = require('child_process')
+  return new Promise(resolve => {
+    execFile(file, args, {
+      encoding: 'utf-8',
+      timeout,
+      windowsHide: true,
+    }, (error: any, stdout: string) => {
+      resolve(error ? '' : String(stdout || ''))
+    })
+  })
+}
+
+function processToken(token: string): string {
+  return token
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/[),;]+$/g, '')
+    .split(/[\\/]/).pop()!
+    .replace(/\.(?:exe|cmd|bat|js)$/i, '')
+    .toLowerCase()
+}
+
+function isProcessRecordMatch(record: ProcessRecord, processName: string): boolean {
+  const normalizedName = processName.toLowerCase()
+  const names = new Set([normalizedName])
+  if (normalizedName === 'claude' || normalizedName === 'codex') {
+    names.add(`${normalizedName}-internal`)
+  }
+  return [record.Name || '', record.CommandLine || '']
+    .some(value => value.split(/\s+/).some(token => names.has(processToken(token))))
+}
+
+function isAgentProcessRecord(record: ProcessRecord): boolean {
+  return isProcessRecordMatch(record, 'claude') || isProcessRecordMatch(record, 'codex')
+}
+
+function readWindowsProcesses(): Promise<ProcessRecord[]> {
+  const now = Date.now()
+  if (now - windowsProcessSnapshotAt < WINDOWS_PROCESS_CACHE_MS) {
+    return Promise.resolve(windowsProcessSnapshot)
+  }
+  if (windowsProcessSnapshotPromise) return windowsProcessSnapshotPromise
+
+  windowsProcessSnapshotPromise = runProcessCommand('powershell', [
+    '-NoProfile', '-NonInteractive', '-Command',
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress',
+  ], 5000).then(output => {
+    try {
+      const parsed = JSON.parse(output.replace(/^\uFEFF/, '').trim())
+      windowsProcessSnapshot = !parsed ? [] : (Array.isArray(parsed) ? parsed : [parsed])
+    } catch {
+      windowsProcessSnapshot = []
+    }
+    windowsProcessSnapshotAt = Date.now()
+    return windowsProcessSnapshot
+  }).finally(() => {
+    windowsProcessSnapshotPromise = null
+  })
+  return windowsProcessSnapshotPromise
+}
+
+async function hasWindowsDescendant(rootPid: number, predicate: (record: ProcessRecord) => boolean): Promise<boolean> {
+  const processes = await readWindowsProcesses()
+  const children = new Map<number, ProcessRecord[]>()
+  for (const record of processes) {
+    const parentId = Number(record.ParentProcessId)
+    if (!Number.isFinite(parentId)) continue
+    const list = children.get(parentId) || []
+    list.push(record)
+    children.set(parentId, list)
+  }
+
+  const queue = [rootPid]
+  const visited = new Set<number>()
+  while (queue.length > 0) {
+    const parentId = queue.shift()!
+    if (visited.has(parentId)) continue
+    visited.add(parentId)
+    for (const child of children.get(parentId) || []) {
+      const childId = Number(child.ProcessId)
+      if (predicate(child)) return true
+      if (Number.isFinite(childId) && !visited.has(childId)) queue.push(childId)
+    }
+  }
+  return false
+}
+
+async function hasDescendantProcess(rootPid: number, processName: string): Promise<boolean> {
+  if (process.platform === 'win32') {
+    return await hasWindowsDescendant(rootPid, record => isProcessRecordMatch(record, processName))
+  }
+  const output = await runProcessCommand('pgrep', ['-P', String(rootPid), '-la'], 3000)
+  return output.toLowerCase().includes(processName.toLowerCase())
+}
+
+async function hasAgentDescendant(rootPid: number): Promise<boolean> {
+  if (process.platform === 'win32') {
+    return await hasWindowsDescendant(rootPid, isAgentProcessRecord)
+  }
+  const output = await runProcessCommand('pgrep', ['-P', String(rootPid), '-la'], 3000)
+  return /(?:^|\s)(?:claude|claude-internal|codex|codex-internal)(?:\s|$)/i.test(output)
+}
+
 /**
  * 主窗口的明确引用。
  *
@@ -229,40 +344,25 @@ ipcMain.handle('pty:kill', (_event, id: number) => {
 })
 
 // 检测 PTY 中是否有指定名称的子进程在运行（幂等恢复保护）
-ipcMain.handle('pty:isProcessRunning', (_event, id: number, processName: string) => {
+ipcMain.handle('pty:isProcessRunning', async (_event, id: number, processName: string) => {
   // H-8: 验证 processName，防止命令注入
   if (!processName || !/^[\w.\-]+$/.test(processName)) return false
   const proc = ptyProcesses.get(id)
   if (!proc) return false
   try {
-    // node-pty 暴露 pid，通过子进程列表检查
-    const pid = proc.pid
-    if (process.platform === 'win32') {
-      const { execFileSync } = require('child_process')
-      // T8：wmic 在 Windows 11 / Server 2025 已被弃用并逐步移除，
-      // 改用 PowerShell 的 CIM 查询；失败时再回退 wmic 兼容老系统。
-      try {
-        const out = execFileSync('powershell', [
-          '-NoProfile', '-NonInteractive', '-Command',
-          `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | Select-Object -ExpandProperty Name`,
-        ], { encoding: 'utf-8', timeout: 5000, windowsHide: true })
-        return (out as string).toLowerCase().includes(processName.toLowerCase())
-      } catch {
-        const { execSync } = require('child_process')
-        const output = execSync(
-          `wmic process where "ParentProcessId=${pid}" get Name /format:list`,
-          { encoding: 'utf-8', timeout: 3000 }
-        )
-        return output.toLowerCase().includes(processName.toLowerCase())
-      }
-    } else {
-      const { execSync } = require('child_process')
-      const output = execSync(
-        `pgrep -P ${pid} -la`,
-        { encoding: 'utf-8', timeout: 3000 }
-      )
-      return output.toLowerCase().includes(processName.toLowerCase())
-    }
+    // node-pty 暴露 pid；Agent 可能经过 npm/node 多层启动，因此要递归检查整个子树。
+    return await hasDescendantProcess(proc.pid, processName)
+  } catch {
+    return false
+  }
+})
+
+// 检测 PTY 的整个子进程树中是否有 Claude/Codex，避免把外部 Agent 的会话归到普通终端。
+ipcMain.handle('pty:isAgentRunning', async (_event, id: number) => {
+  const proc = ptyProcesses.get(id)
+  if (!proc) return false
+  try {
+    return await hasAgentDescendant(proc.pid)
   } catch {
     return false
   }

@@ -6,6 +6,8 @@ export type PtyApi = {
   write: (id: number, data: string) => Promise<void>
   resize: (id: number, cols: number, rows: number) => Promise<void>
   kill: (id: number) => Promise<void>
+  isProcessRunning: (id: number, processName: string) => Promise<boolean>
+  isAgentRunning: (id: number) => Promise<boolean>
   onData: (callback: (id: number, data: string) => void) => void
   onExit: (callback: (id: number, exitCode: number) => void) => void
 }
@@ -28,6 +30,8 @@ contextBridge.exposeInMainWorld('ttmux', {
       ipcRenderer.invoke('pty:kill', id),
     isProcessRunning: (id: number, processName: string) =>
       ipcRenderer.invoke('pty:isProcessRunning', id, processName),
+    isAgentRunning: (id: number) =>
+      ipcRenderer.invoke('pty:isAgentRunning', id),
     onData: (callback: (id: number, data: string) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, id: number, data: string) => callback(id, data)
       ipcRenderer.on('pty:data', handler)

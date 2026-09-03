@@ -213,7 +213,7 @@ export default function SettingsPanel({ onClose }: Props) {
               </select>
             </Field>
             <div className="text-[10px] text-text-placeholder px-1 mt-1">
-              用于 Open Recent 自动恢复会话 (-c) 和 Vault 双击恢复 (--resume)
+              用于 Open Recent 自动恢复会话 (-c) 和 Vault 双击恢复（Claude: --resume，Codex: resume）
             </div>
           </Section>
 

@@ -22,34 +22,67 @@ interface ClaudeState {
 
 interface Props {
   paneId: number | null
+  ptyId: number | null
   cwd: string
 }
 
-export default function ClaudeUsageBar({ paneId, cwd }: Props) {
+export default function ClaudeUsageBar({ paneId, ptyId, cwd }: Props) {
   const [state, setState] = useState<ClaudeState | null>(null)
 
-  // bind/unbind on paneId or cwd change
+  // 只有当前 pane 的 PTY 子进程树里确实运行了 Agent，才绑定会话监控。
   useEffect(() => {
-    if (paneId == null) {
+    if (paneId == null || ptyId == null || !cwd || !window.ttmux?.pty?.isAgentRunning) {
       setState(null)
       return
     }
     let cancelled = false
-    window.ttmux?.claude?.bind(paneId, cwd).then(() => {
-      if (cancelled) return
-      return window.ttmux?.claude?.state(paneId)
-    }).then((s: any) => {
-      if (!cancelled && s) setState(s as ClaudeState)
-    })
-    return () => { cancelled = true }
-  }, [paneId, cwd])
+    let checking = false
+    let monitorBound = false
+
+    const refresh = async () => {
+      if (cancelled || checking) return
+      checking = true
+      try {
+        const agentRunning = await window.ttmux.pty.isAgentRunning(ptyId)
+        if (cancelled) return
+        if (!agentRunning) {
+          if (monitorBound) {
+            monitorBound = false
+            await window.ttmux.claude.unbind(paneId)
+          }
+          if (!cancelled) setState(null)
+          return
+        }
+
+        await window.ttmux.claude.bind(paneId, cwd)
+        monitorBound = true
+        const next = await window.ttmux.claude.state(paneId)
+        if (!cancelled) setState(next?.sessionId ? next as ClaudeState : null)
+      } catch {
+        if (!cancelled) setState(null)
+      } finally {
+        checking = false
+      }
+    }
+
+    refresh()
+    const timer = window.setInterval(refresh, 1000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      if (monitorBound) {
+        monitorBound = false
+        window.ttmux.claude.unbind(paneId).catch(() => {})
+      }
+    }
+  }, [paneId, ptyId, cwd])
 
   // 订阅推送更新
   useEffect(() => {
     if (!window.ttmux?.claude?.onUpdate) return
     const handler = (states: Record<number, ClaudeState>) => {
-      if (paneId != null && states[paneId]) {
-        setState(states[paneId])
+      if (paneId != null) {
+        setState(states[paneId]?.sessionId ? states[paneId] : null)
       }
     }
     const unsub = window.ttmux.claude.onUpdate(handler)

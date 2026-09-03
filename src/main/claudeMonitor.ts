@@ -608,9 +608,10 @@ function tickMonitor(monitor: PaneMonitor) {
 
   // 5. 合并 hook 数据
   const hook = readHookData()
-  if (hook) {
+  if (hook && !isCodexFormat(monitor.jsonlPath || '')) {
     const hookCwd = (hook.cwd || '').replace(/\\\\/g, '\\')
-    if (!hookCwd || hookCwd.toLowerCase() === monitor.cwd.toLowerCase()) {
+    // hook 文件是全局共享的；没有明确 cwd 时不能把它合并到任意 pane。
+    if (hookCwd && monitor.cwd && hookCwd.toLowerCase() === monitor.cwd.toLowerCase()) {
       if (hook.context_window_size) monitor.state.hookContextWindowSize = hook.context_window_size
       if (hook.used_percentage != null) monitor.state.hookUsedPercentage = hook.used_percentage
       if (hook.total_cost != null) monitor.state.hookCostUsd = hook.total_cost

@@ -44,7 +44,7 @@
 ### AI Agent 集成
 
 - **Vault 会话浏览** — 扫描 Claude / Codex / Gemini 的本地会话目录，按 Agent 和文件夹分组
-- **双击恢复** — 自动 `cd` 到工作目录 + `agent --resume <sessionId>`
+- **双击恢复** — 自动 `cd` 到工作目录 + 恢复 Agent 会话（Claude 使用 `--resume`，Codex 使用 `resume <sessionId>`）
 - **Open Recent** — 选择最近文件夹后自动启动 Agent 恢复最近会话
 - **实时监控** — 状态栏显示：模型名、上下文占用率（进度条）、累计输出 token、当前工具调用、Todo 进度、消耗金额
 - **悬浮球** — 全局置顶的上下文水位指示 + 工具审批弹窗（显示具体 bash 命令或文件路径）
