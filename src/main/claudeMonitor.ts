@@ -7,6 +7,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
 import { clearPendingApprovals, pushBallEvent } from './floatingBall'
+import { parseRelayPayload, applyRelayPayload } from './usageRelay'
+
+/** 远端（SSH）monitor 超过这么久没有收到回传就视为会话已结束 */
+export const REMOTE_STALE_MS = 30 * 60 * 1000
 
 export interface ClaudeState {
   sessionId: string | null         // jsonl 文件名（去 .jsonl）
@@ -65,6 +69,8 @@ interface PaneMonitor {
   countedRequestIds: Set<string>
   locked: boolean
   usageHistory: UsageSnapshot[]  // 时序快照，最近 200 个数据点
+  source: 'local' | 'remote'
+  lastIngest: number             // 远端：最后一次收到 OSC 回传的时间
 }
 
 const monitors = new Map<number, PaneMonitor>()
@@ -497,7 +503,29 @@ function seedMetaFromTail(filePath: string, state: ClaudeState): void {
   }
 }
 
+function recordSnapshot(monitor: PaneMonitor) {
+  if (monitor.state.contextTokens <= 0) return
+  const lastSnap = monitor.usageHistory[monitor.usageHistory.length - 1]
+  const shouldRecord = !lastSnap ||
+    lastSnap.contextTokens !== monitor.state.contextTokens ||
+    lastSnap.outputTokens !== monitor.state.outputTokens
+  if (!shouldRecord) return
+  monitor.usageHistory.push({
+    timestamp: Date.now(),
+    contextTokens: monitor.state.contextTokens,
+    outputTokens: monitor.state.outputTokens,
+    cacheReadTokens: monitor.state.cacheReadTokens,
+    costUsd: monitor.state.hookCostUsd || null,
+    toolName: monitor.state.currentTool,
+  })
+  if (monitor.usageHistory.length > 200) {
+    monitor.usageHistory = monitor.usageHistory.slice(-200)
+  }
+}
+
 function tickMonitor(monitor: PaneMonitor) {
+  // 远端 monitor 的数据全部来自 OSC 回传，不读本地文件
+  if (monitor.source === 'remote') return
   const now = Date.now()
   if (now - monitor.lastCheck < 500) return  // 节流 500ms
   monitor.lastCheck = now
@@ -628,31 +656,17 @@ function tickMonitor(monitor: PaneMonitor) {
   }
 
   // 6. 记录时序快照（每次有新数据写入时）
-  if (monitor.state.contextTokens > 0) {
-    const lastSnap = monitor.usageHistory[monitor.usageHistory.length - 1]
-    const shouldRecord = !lastSnap ||
-      lastSnap.contextTokens !== monitor.state.contextTokens ||
-      lastSnap.outputTokens !== monitor.state.outputTokens
-    if (shouldRecord) {
-      monitor.usageHistory.push({
-        timestamp: Date.now(),
-        contextTokens: monitor.state.contextTokens,
-        outputTokens: monitor.state.outputTokens,
-        cacheReadTokens: monitor.state.cacheReadTokens,
-        costUsd: monitor.state.hookCostUsd || null,
-        toolName: monitor.state.currentTool,
-      })
-      // 限制最多 200 条
-      if (monitor.usageHistory.length > 200) {
-        monitor.usageHistory = monitor.usageHistory.slice(-200)
-      }
-    }
-  }
+  recordSnapshot(monitor)
 }
 
 export function setupClaudeMonitorIPC() {
   ipcMain.handle('claude:bind', (_event, paneId: number, cwd: string) => {
     let m = monitors.get(paneId)
+    // 同一 pane 之前是远端会话（用户退出 ssh 后在本地起了 agent）→ 丢弃远端 monitor，重建本地的
+    if (m && m.source === 'remote') {
+      monitors.delete(paneId)
+      m = undefined
+    }
     if (!m) {
       m = {
         paneId,
@@ -666,6 +680,8 @@ export function setupClaudeMonitorIPC() {
         countedRequestIds: new Set(),
         locked: false,
         usageHistory: [],
+        source: 'local',
+        lastIngest: 0,
       }
       monitors.set(paneId, m)
     } else if (m.cwd !== cwd && !m.locked) {
@@ -715,6 +731,35 @@ export function setupClaudeMonitorIPC() {
     return m.usageHistory
   })
 
+  // 远端（SSH）会话：TerminalPane 从 OSC 7777 收到的用量回传
+  ipcMain.handle('claude:ingest', (_event, paneId: number, json: string) => {
+    if (typeof paneId !== 'number') return
+    const payload = parseRelayPayload(json)
+    if (!payload) return
+    let m = monitors.get(paneId)
+    if (!m || m.source !== 'remote' || m.state.sessionId !== payload.sid) {
+      m = {
+        paneId,
+        cwd: payload.cwd,
+        jsonlPath: null,
+        filePos: 0,
+        lastMtime: 0,
+        lastCheck: 0,
+        bindTime: Date.now(),
+        state: emptyState(),
+        countedRequestIds: new Set(),
+        locked: true,
+        usageHistory: [],
+        source: 'remote',
+        lastIngest: 0,
+      }
+      monitors.set(paneId, m)
+    }
+    applyRelayPayload(m.state, payload)
+    m.lastIngest = Date.now()
+    if (payload.kind === 'status') recordSnapshot(m)
+  })
+
   // 后台轮询：每秒推送状态变化给所有渲染进程
   let prevAnyWorking = false
   // B1：上一轮各 pane 状态快照，用于差分产生 done 事件
@@ -724,6 +769,10 @@ export function setupClaudeMonitorIPC() {
     const states: Record<number, ClaudeState> = {}
     let anyWorking = false
     for (const [id, m] of monitors) {
+      if (m.source === 'remote' && Date.now() - m.lastIngest > REMOTE_STALE_MS) {
+        monitors.delete(id)
+        continue
+      }
       tickMonitor(m)
       states[id] = m.state
       const working = !!(m.state.isWorking || m.state.currentTool)
