@@ -11,7 +11,9 @@
     "preview": "electron-vite preview",
     "package": "npm run build && electron-builder",
     "package:portable": "npm run build && electron-builder --win portable",
-    "package:installer": "npm run build && electron-builder --win nsis"
+    "package:installer": "npm run build && electron-builder --win nsis",
+    "test": "vitest run",
+    "test:relay": "python3 -m unittest -v tests/relay_test.py"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
@@ -46,7 +48,8 @@
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "tailwindcss": "^3.4.0",
-    "typescript": "^5.5.0"
+    "typescript": "^5.5.0",
+    "vitest": "^2.1.9"
   },
   "build": {
     "appId": "com.ttmux.app",
