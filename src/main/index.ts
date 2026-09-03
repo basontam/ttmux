@@ -19,6 +19,8 @@ import { setupAutoUpdater, stopAutoUpdater } from './updater'
 import { createFloatingBall, destroyFloatingBall, getFloatingBallWindow } from './floatingBall'
 import { setupQuakeHotkey, teardownQuakeHotkey } from './hotkey'
 import { mlog } from './log'
+import { buildInstallCommand } from './usageRelay'
+import relaySource from '../../resources/remote/ttmux-relay.py?raw'
 
 // 退出标志 — 区分"关闭窗口到托盘"和"真正退出"
 let isQuitting = false
@@ -378,6 +380,8 @@ setupConfigIPC()
 setupCustomCommandsIPC()
 setupClaudeTeamsIPC()
 setupClaudeMonitorIPC()
+// 远端用量中继：设置面板"复制安装命令"
+ipcMain.handle('relay:installCommand', () => buildInstallCommand(relaySource))
 setupVaultIPC()
 setupUrlDetectorIPC()
 

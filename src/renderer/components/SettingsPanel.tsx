@@ -67,6 +67,7 @@ export default function SettingsPanel({ onClose }: Props) {
   // 不能混在「保存后统一生效」的 config 表单里
   const [hotkeyInput, setHotkeyInput] = useState('')
   const [hotkeyMsg, setHotkeyMsg] = useState('')
+  const [relayCopied, setRelayCopied] = useState(false)
 
   useEffect(() => {
     if (window.ttmux?.config?.load) {
@@ -314,6 +315,30 @@ export default function SettingsPanel({ onClose }: Props) {
                 <option value={128}>128 px</option>
               </select>
             </Field>
+          </Section>
+
+          {/* 远端用量中继：SSH 到服务器后跑的 Claude Code，把用量经终端流回传 */}
+          <Section title="远端用量中继">
+            <div className="text-xs text-text-muted leading-relaxed">
+              在服务器上装一个中继脚本后，服务器上的 Claude Code 会把上下文占用、成本和 5h/7d 配额经 SSH 终端流回传，状态栏和悬浮球即可显示。
+              复制下面的命令，粘贴到已经 ssh 到服务器的终端里执行一次即可。
+            </div>
+            <button
+              onClick={async () => {
+                try {
+                  const cmd = await window.ttmux.relay.installCommand()
+                  await navigator.clipboard.writeText(cmd)
+                  setRelayCopied(true)
+                  setTimeout(() => setRelayCopied(false), 2000)
+                } catch {}
+              }}
+              className="w-full px-3 py-1.5 text-xs bg-surface text-accent rounded-lg hover:bg-surface-hover border border-dashed border-border-subtle"
+            >
+              {relayCopied ? '已复制到剪贴板' : '复制远端安装命令'}
+            </button>
+            <div className="text-[10px] text-text-placeholder">
+              需要服务器上有 python3。若服务器上套了 tmux，请先在 tmux 里执行 <code className="text-accent">set -g allow-passthrough on</code>。
+            </div>
           </Section>
 
           <Section title="Auto Update">

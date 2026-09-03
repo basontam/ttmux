@@ -82,6 +82,9 @@ declare global {
         setActivePane: (paneId: number) => Promise<void>
         onUpdate: (cb: (states: Record<number, any>) => void) => () => void
       }
+      relay: {
+        installCommand: () => Promise<string>
+      }
       vault: {
         scan: () => Promise<any[]>
         readSession: (filePath: string) => Promise<string>

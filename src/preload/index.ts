@@ -129,6 +129,9 @@ contextBridge.exposeInMainWorld('ttmux', {
       return () => ipcRenderer.removeListener('claude:update', handler)
     },
   },
+  relay: {
+    installCommand: () => ipcRenderer.invoke('relay:installCommand'),
+  },
   vault: {
     scan: () => ipcRenderer.invoke('vault:scan'),
     readSession: (filePath: string) => ipcRenderer.invoke('vault:readSession', filePath),
