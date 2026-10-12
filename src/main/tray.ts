@@ -119,7 +119,7 @@ export function createTray(getMainWindow: () => BrowserWindow | null) {
       {
         label: 'Quit',
         click: () => {
-          app.exit(0)
+          app.quit()
         },
       },
     ])

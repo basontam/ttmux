@@ -15,6 +15,12 @@ describe('agent process detection', () => {
     expect(isAgentProcessRecord({ Name: 'wsl.exe', CommandLine: 'wsl ssh box codex' })).toBe(false)
   })
 
+  it('识别 npm 的 Claude 入口，但不认领任意 cli.js', () => {
+    expect(isAgentProcessRecord({ Name: 'node.exe', CommandLine: 'node "C:\\Program Files\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js"' })).toBe(true)
+    expect(isAgentProcessRecord({ Name: 'node.exe', CommandLine: 'node C:\\npm\\node_modules\\@example\\claude-code-internal\\dist\\claude-code-internal.js' })).toBe(true)
+    expect(isAgentProcessRecord({ Name: 'node.exe', CommandLine: 'node C:\\project\\cli.js' })).toBe(false)
+  })
+
   it('pgrep lines: excludes remote launchers, keeps direct agents', () => {
     expect(isAgentPgrepLine('4242 ssh -t myserver claude')).toBe(false)
     expect(isAgentPgrepLine('4243 claude --resume abc')).toBe(true)

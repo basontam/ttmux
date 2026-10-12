@@ -175,6 +175,14 @@ export default function Sidebar({ workspaces, activeId, onSelect, onAdd, onClose
                 </div>
               </div>
 
+              {/* 当前关联的 Claude 对话话题 */}
+              {ws.topic && !isRenaming && (
+                <div className="mt-1 text-xs text-text-placeholder pl-5 truncate flex items-center gap-1" title={ws.topic}>
+                  <span className="text-accent-green flex-shrink-0">💬</span>
+                  <span className="truncate">{ws.topic}</span>
+                </div>
+              )}
+
               {/* cwd 显示 */}
               {ws.cwd && !isRenaming && (
                 <div className="mt-1 text-xs text-text-placeholder pl-5 truncate flex items-center gap-1" title={ws.cwd}>

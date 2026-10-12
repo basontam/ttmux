@@ -6,6 +6,7 @@ export interface ProcessRecord {
   ParentProcessId?: number
   Name?: string
   CommandLine?: string
+  CreationDate?: string
 }
 
 export function processToken(token: string): string {
@@ -22,6 +23,11 @@ export function isProcessRecordMatch(record: ProcessRecord, processName: string)
   const names = new Set([normalizedName])
   if (normalizedName === 'claude' || normalizedName === 'codex') {
     names.add(`${normalizedName}-internal`)
+  }
+  // npm 的 Claude 入口名是 cli.js，不能仅按文件名判断；只接受已知包的入口路径。
+  if (normalizedName === 'claude' && processToken(record.Name || '') === 'node') {
+    const command = (record.CommandLine || '').replace(/\\/g, '/')
+    if (/(?:^|[\s"'])[^"'\r\n]*\/node_modules\/(?:@anthropic-ai\/claude-code\/cli\.js|@[\w.-]+\/claude-code-internal\/dist\/claude-code-internal\.js)(?=[\s"']|$)/i.test(command)) return true
   }
   return [record.Name || '', record.CommandLine || '']
     .some(value => value.split(/\s+/).some(token => names.has(processToken(token))))

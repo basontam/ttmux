@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
+import { trackTerminalComposition } from '../utils/terminalComposition'
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -196,6 +197,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     // xterm 的尺寸回调可能晚于 React 卸载到达；统一用生命周期标记拦截过期回调。
     let disposed = false
     let terminalOpened = false
+    let composition: ReturnType<typeof trackTerminalComposition> | undefined
     let openObserver: ResizeObserver | null = null
     let fitTimer: ReturnType<typeof setTimeout> | null = null
     let initCmdTimer: ReturnType<typeof setTimeout> | null = null
@@ -241,7 +243,10 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
     function postOpen() {
     if (disposed || !terminalOpened) return
+    if (term.textarea) composition = trackTerminalComposition(term.textarea)
     term.attachCustomKeyEventHandler((e) => {
+      // 不调用 preventDefault，保留 Enter 提交拼音和空格选字的输入法行为。
+      if (composition?.active(e)) return false
       if (e.type !== 'keydown') return true
 
       // Ctrl+V 智能粘贴
@@ -676,6 +681,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
 
     return () => {
       disposed = true
+      composition?.dispose()
       openObserver?.disconnect()
       openObserver = null
       resizeObserver.disconnect()

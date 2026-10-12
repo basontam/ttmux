@@ -28,6 +28,10 @@ packager({
   asar: { unpackDir: '**/node_modules/{node-pty,ssh2}/**' },
   ignore: [
     /^\/src/,
+    // 联调脚本、工作记录和测试日志不进入用户安装包。
+    /^\/(tests|docs|\.superpowers)(\/|$)/,
+    /^\/AGENTS\.md$/,
+    /^\/\d+$/,
     /^\/target/,
     /^\/release/,
     /^\/ttmux-test/,

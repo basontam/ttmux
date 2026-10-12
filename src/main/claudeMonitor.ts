@@ -835,5 +835,5 @@ export function setupClaudeMonitorIPC() {
   }, 1000)
 
   // 退出时停止轮询
-  app.on('before-quit', () => { clearInterval(pollTimer) })
+  app.on('will-quit', () => { clearInterval(pollTimer) })
 }

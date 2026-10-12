@@ -11,11 +11,15 @@ import ClaudeUsageBar from './components/ClaudeUsageBar'
 import NewWorkspaceDialog from './components/NewWorkspaceDialog'
 import WorkspaceSwitcher from './components/WorkspaceSwitcher'
 import { useHotkeys } from './hooks/useHotkeys'
+import { applyExternalWorkspaceMetadata, assignMissingBufferKeys, restoreWorkspacePanes, serializeWorkspaceSession } from './utils/workspaceSession'
+import { applyLocalTasks, collectLocalTasks, type LocalTaskUpdate } from './utils/localTaskSession'
 
 export interface Workspace {
   id: number
   uuid: string
   name: string
+  /** ServerSync 当前选中的 Claude 会话摘要；不是工作区复用键。 */
+  topic?: string
   splits: SplitNode
   activePaneId: number
   notification?: string
@@ -48,6 +52,10 @@ export interface PaneInfo {
    * 重启后会重新分配，用旧 paneId 匹配缓冲必然错位。
    */
   bufferKey?: string
+  /** 已验证的任务重连命令；仅保存显式启动入口，不重放普通终端输入。 */
+  restoreCommand?: string
+  /** 从磁盘恢复时执行一次，重挂载时不重复运行。 */
+  startupCommand?: string
 }
 
 export interface Notification {
@@ -96,6 +104,7 @@ export default function App() {
   const [selectedFile, setSelectedFile] = useState<string>('')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [sessionLoaded, setSessionLoaded] = useState(false)
+  const pendingRestoresRef = useRef(new Map<number, string>())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [currentTheme, setCurrentTheme] = useState<ThemeName>('light')
   const [defaultAgent, setDefaultAgent] = useState<string>('claude-internal')
@@ -149,39 +158,16 @@ export default function App() {
       const restoredPanes = new Map<number, PaneInfo>()
       for (const saved of data.workspaces) {
         const ws = createWorkspace(saved.name || 'Terminal', saved.uuid || undefined)
-        ws.cwd = saved.cwd || ''
-        if (saved.splitLayout) {
-          ws.splits = sanitizeSplitTree(saved.splitLayout)
-          // Fix activePaneId to match the restored layout (createWorkspace gave a stale fresh ID)
-          const firstLeaf = findFirstLeaf(ws.splits)
-          if (firstLeaf !== null) ws.activePaneId = firstLeaf
-        }
         restoredWs.push(ws)
-        // 为每个 leaf pane 创建 PaneInfo
-        const leafIds = collectLeafPaneIds(ws.splits)
-        leafIds.forEach((pid, idx) => {
-          if (!restoredPanes.has(pid)) {
-            restoredPanes.set(pid, {
-              id: pid, ptyId: null, title: 'PowerShell', cwd: saved.cwd || '', type: 'terminal',
-              // V6-2：按 uuid + 布局序号生成稳定键，重启后能对上同一个 pane 的历史输出
-              bufferKey: makeBufferKey(ws.uuid, idx),
-            })
-          }
-        })
-      }
-      // Advance nextPaneId past all restored IDs to prevent future collision when splitting
-      if (restoredPanes.size > 0) {
-        const maxId = Math.max(...Array.from(restoredPanes.keys()))
-        if (maxId >= nextPaneId) nextPaneId = maxId + 1
+        for (const pane of restoreWorkspacePanes(saved, ws, () => nextPaneId++)) {
+          restoredPanes.set(pane.id, pane)
+          if (pane.startupCommand) pendingRestoresRef.current.set(pane.id, pane.startupCommand)
+        }
       }
       if (restoredWs.length > 0) {
         setWorkspaces(restoredWs)
         setActiveWorkspaceId(restoredWs[data.activeWorkspaceIndex || 0]?.id || restoredWs[0].id)
-        setPanes(prev => {
-          const merged = new Map(prev)
-          restoredPanes.forEach((v, k) => merged.set(k, v))
-          return merged
-        })
+        setPanes(restoredPanes)
       }
       setSessionLoaded(true)
     }).catch(() => { setSessionLoaded(true) })
@@ -193,6 +179,26 @@ export default function App() {
   // Socket API 的 handler 在闭包外读取当前活动工作区
   const activeWorkspaceIdRef = useRef(activeWorkspaceId)
   useEffect(() => { activeWorkspaceIdRef.current = activeWorkspaceId }, [activeWorkspaceId])
+  const sessionSnapshotRef = useRef<any>(null)
+  const localTaskQueryRef = useRef<Promise<LocalTaskUpdate[]> | null>(null)
+  const refreshLocalTasks = useCallback(async () => {
+    if (!localTaskQueryRef.current) {
+      localTaskQueryRef.current = collectLocalTasks(panesRef.current, window.ttmux.localTask)
+        .finally(() => { localTaskQueryRef.current = null })
+    }
+    const updates = await localTaskQueryRef.current
+    const next = applyLocalTasks(panesRef.current, updates)
+    if (next !== panesRef.current) setPanes(prev => applyLocalTasks(prev, updates))
+    return next
+  }, [])
+
+  useEffect(() => {
+    if (!sessionLoaded) return
+    const timer = setInterval(() => {
+      void refreshLocalTasks().catch(error => console.error('[Session] 本地任务识别失败:', error))
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [sessionLoaded, refreshLocalTasks])
 
   // ─── V6-2：滚动缓冲定期落盘 + 退出前 flush ───
   // 让"关闭 ttmux 后重启，终端历史仍在"真正成立（此前只存了 cwd 与布局）。
@@ -200,30 +206,40 @@ export default function App() {
     const api = (window as any).ttmux
     if (!api?.session?.saveBuffer) return
 
-    const flushAll = () => {
+    const flushAll = async () => {
       // TerminalPane 把各自的 serialize 结果挂在这个全局表上（见 TerminalPane 的 exportBuffer）
       const table = (window as any).__ttmuxBuffers as Map<number, () => string> | undefined
       if (!table || table.size === 0) return
       const paneMap = panesRef.current
+      const writes: Promise<boolean>[] = []
       for (const [paneId, getContent] of table) {
         const info = paneMap.get(paneId)
         if (!info?.bufferKey) continue
-        try {
-          const content = getContent()
-          if (content) api.session.saveBuffer(info.bufferKey, content)
-        } catch {}
+        const content = getContent()
+        writes.push(api.session.saveBuffer(info.bufferKey, content))
       }
+      const results = await Promise.all(writes)
+      if (results.some(saved => !saved)) throw new Error('终端输出保存失败')
     }
 
     // 30s 周期落盘：足够降低丢失窗口，又不至于频繁写盘
-    const timer = setInterval(flushAll, 30000)
-    // 退出前再存一次（beforeunload 里同步发起 invoke，主进程侧是同步写文件）
-    const onBeforeUnload = () => flushAll()
+    const onBeforeUnload = () => { void flushAll().catch(error => console.error('[Session]', error)) }
+    const timer = setInterval(onBeforeUnload, 30000)
+    // 主进程在确认所有写入完成前保留窗口和 PTY。
+    const unsubscribe = api.session.onFlush(async () => {
+      if (!sessionSnapshotRef.current) throw new Error('历史会话仍在加载，请稍后退出')
+      const taskPanes = await refreshLocalTasks()
+      // 使用刚识别的任务直接序列化，不等待 React 异步更新，否则立即退出会丢失会话身份。
+      const snapshot = serializeWorkspaceSession(workspacesRef.current, taskPanes, activeWorkspaceIdRef.current)
+      await flushAll()
+      await api.session.save(snapshot)
+    })
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => {
       clearInterval(timer)
       window.removeEventListener('beforeunload', onBeforeUnload)
-      flushAll()
+      unsubscribe()
+      onBeforeUnload()
     }
   }, [])
 
@@ -266,7 +282,10 @@ export default function App() {
       const list = workspacesRef.current
       const updates: Array<{ wsId: number; branch: string }> = []
       for (const ws of list) {
-        if (!ws.cwd) continue
+        if (!ws.cwd) {
+          if (ws.gitBranch) updates.push({ wsId: ws.id, branch: '' })
+          continue
+        }
         try {
           const branch = await window.ttmux.fs.gitBranch(ws.cwd)
           // 非 git 仓库返回空串；与当前值不同才记录，避免无意义 re-render
@@ -294,9 +313,23 @@ export default function App() {
       const detail = (e as CustomEvent).detail
       if (!detail?.paneId || !detail?.ptyId) return
       readyPtysRef.current.set(detail.paneId, detail.ptyId)
+      if (pendingRestoresRef.current.has(detail.paneId)) {
+        // 调度属于工作区而非 TerminalPane，分屏重挂载不会取消恢复或重复发送。
+        window.setTimeout(() => {
+          if (readyPtysRef.current.get(detail.paneId) !== detail.ptyId) return
+          const command = pendingRestoresRef.current.get(detail.paneId)
+          if (!command) return
+          window.ttmux.pty.write(detail.ptyId, `${command}\r`)
+          pendingRestoresRef.current.delete(detail.paneId)
+          setPanes(prev => {
+            const pane = prev.get(detail.paneId)
+            return pane ? new Map(prev).set(detail.paneId, { ...pane, startupCommand: undefined }) : prev
+          })
+        }, 250)
+      }
       setPanes(prev => {
         const pane = prev.get(detail.paneId)
-        if (!pane || pane.ptyId === detail.ptyId) return prev
+        if (!pane) return prev
         const next = new Map(prev)
         next.set(detail.paneId, { ...pane, ptyId: detail.ptyId })
         return next
@@ -348,19 +381,17 @@ export default function App() {
 
   // ─── 会话持久化：workspaces 变化时立即保存 ───
   useEffect(() => {
-    if (!window.ttmux?.session?.save) return
-    const data = {
-      version: 1,
-      workspaces: workspaces.map(ws => ({
-        uuid: ws.uuid,
-        name: ws.name,
-        cwd: ws.cwd || '',
-        splitLayout: ws.splits,
-      })),
-      activeWorkspaceIndex: workspaces.findIndex(ws => ws.id === activeWorkspaceId),
+    // 启动恢复完成前不能用初始空白工作区覆盖磁盘上的历史布局。
+    if (!sessionLoaded || !window.ttmux?.session?.save) return
+    try {
+      const data = serializeWorkspaceSession(workspaces, panes, activeWorkspaceId)
+      sessionSnapshotRef.current = data
+      window.ttmux.session.save(data).catch(error => console.error('[Session] 布局保存失败:', error))
+    } catch (error) {
+      sessionSnapshotRef.current = null
+      console.error('[Session] 布局尚不完整，保留上一次磁盘记录:', error)
     }
-    window.ttmux.session.save(data)
-  }, [workspaces, activeWorkspaceId])
+  }, [sessionLoaded, workspaces, activeWorkspaceId, panes])
 
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
 
@@ -426,28 +457,9 @@ export default function App() {
   }, [activeWorkspaceId])
 
   // ─── V6-2：布局变化后同步各 pane 的 bufferKey ───
-  // 分屏/关闭 pane 都会改变 leaf 的顺序，key 必须按当前布局重算，
-  // 否则新增 pane 没有 key（不持久化），或不同 pane 抢用同一个 key。
+  // 已有键随 pane 保持不变，避免分屏顺序改变后串用其他任务的历史输出。
   useEffect(() => {
-    const assignments = new Map<number, string>()
-    for (const ws of workspaces) {
-      collectLeafPaneIds(ws.splits).forEach((pid, idx) => {
-        assignments.set(pid, makeBufferKey(ws.uuid, idx))
-      })
-    }
-    if (assignments.size === 0) return
-    setPanes(prev => {
-      let changed = false
-      const next = new Map(prev)
-      for (const [pid, key] of assignments) {
-        const info = next.get(pid)
-        if (info && info.bufferKey !== key) {
-          next.set(pid, { ...info, bufferKey: key })
-          changed = true
-        }
-      }
-      return changed ? next : prev
-    })
+    setPanes(prev => assignMissingBufferKeys(prev, workspaces.flatMap(ws => collectLeafPaneIds(ws.splits)), () => crypto.randomUUID()))
   }, [workspaces])
 
   // T4：拖拽分隔条调整分屏比例（session 持久化由 workspaces 变化的 effect 自动处理）
@@ -642,13 +654,15 @@ export default function App() {
       // 复用当前 workspace：销毁重建 PTY，干净地执行恢复
       const wsId = activeWorkspaceId
       const currentPaneId = activeWorkspace.activePaneId
+      setPanes(prev => {
+        const pane = prev.get(currentPaneId)
+        return pane ? new Map(prev).set(currentPaneId, { ...pane, cwd: folder, restoreCommand: resumeCmd }) : prev
+      })
       setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
       setRightPaneType('files')
 
-      // 构建 initCmd：如果不同目录需要先 cd
-      const isWindows = navigator.platform.toLowerCase().includes('win')
-      const cdPrefix = (!isSameFolder && folder) ? (isWindows ? `cd /d "${folder}" && ` : `cd "${folder}" && `) : ''
-      const initCmd = `${cdPrefix}${resumeCmd}`
+      // 新 PTY 已使用目标 cwd，不向 PowerShell 发送 cmd.exe 的 cd /d 语法。
+      const initCmd = resumeCmd
 
       // 派发 reset-pty 事件 → TerminalPane 会 kill 旧 PTY → 清屏 → 创建新 PTY → 自动执行 initCmd
       window.dispatchEvent(new CustomEvent('ttmux:reset-pty', {
@@ -659,7 +673,7 @@ export default function App() {
       // 不同目录且当前 workspace 已有内容：新开 workspace
       const wsName = folder.split(/[\\/]/).pop() || `Workspace ${workspaces.length + 1}`
       const ws = createWorkspace(wsName)
-      const pane: PaneInfo = { id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: folder, type: 'terminal' }
+      const pane: PaneInfo = { id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: folder, type: 'terminal', restoreCommand: resumeCmd }
       setPanes(prev => new Map(prev).set(pane.id, pane))
       setWorkspaces(prev => [...prev, { ...ws, cwd: folder }])
       setActiveWorkspaceId(ws.id)
@@ -783,8 +797,11 @@ export default function App() {
               break
             }
             const cmd: string = params?.cmd || ''
-            const cwd: string = params?.cwd || ''
+            const cwd: string = typeof params?.cwd === 'string' ? params.cwd.trim() : ''
+            const topic: string = typeof params?.topic === 'string' ? params.topic.trim() : ''
             const reuse: boolean = params?.reuse === true
+            // ServerSync 的 SSH 入口会挂接远端 tmux；普通命令不自动重放。
+            const restoreCommand = /^ssh(?:\.exe)?\s/i.test(cmd.trim()) ? cmd : undefined
 
             const existing = reuse
               ? workspacesRef.current.find(w => w.name === name)
@@ -794,8 +811,34 @@ export default function App() {
               setActiveWorkspaceId(existing.id)
               revealMain()
               const targetPane = existing.activePaneId
+              const current = panesRef.current.get(targetPane)
+              const ptyId = readyPtysRef.current.get(targetPane) ?? current?.ptyId
+              const metadata = applyExternalWorkspaceMetadata(existing, cwd, topic)
+              const syncMetadata = () => {
+                setWorkspaces(prev => prev.map(ws =>
+                  ws.id === existing.id ? metadata : ws
+                ))
+                setPanes(prev => {
+                  const pane = prev.get(targetPane)
+                  return pane
+                    ? new Map(prev).set(targetPane, { ...pane, cwd, restoreCommand })
+                    : prev
+                })
+              }
+              if (cmd && ptyId != null && await window.ttmux.pty.isRemoteLaunched(ptyId)) {
+                // 已挂接的 SSH 不能接收第二条 shell 命令，否则命令会成为 Claude 提示词。
+                if (current?.restoreCommand === cmd) {
+                  syncMetadata()
+                  reply({ workspaceId: `w-${existing.id}`, paneId: `p-${targetPane}`, created: false, attached: true })
+                } else {
+                  reply({ workspaceId: `w-${existing.id}`, paneId: `p-${targetPane}`, created: false,
+                    warning: '当前终端已连接远端，请先退出连接再切换任务' })
+                }
+                break
+              }
               let delivered = true
               if (cmd) delivered = await runWhenPtyReady(targetPane, cmd)
+              if (delivered) syncMetadata()
               reply({
                 workspaceId: `w-${existing.id}`,
                 paneId: `p-${targetPane}`,
@@ -812,9 +855,10 @@ export default function App() {
 
             const ws = createWorkspace(name)
             ws.cwd = cwd
+            ws.topic = topic || undefined
             const pane: PaneInfo = {
               id: ws.activePaneId, ptyId: null, title: 'PowerShell',
-              cwd, type: 'terminal', bufferKey: makeBufferKey(ws.uuid, 0),
+              cwd, type: 'terminal', bufferKey: makeBufferKey(ws.uuid, 0), restoreCommand,
             }
             setPanes(prev => new Map(prev).set(pane.id, pane))
             setWorkspaces(prev => [...prev, ws])
@@ -1069,7 +1113,7 @@ export default function App() {
         />
 
         <div className="flex-1 h-full overflow-hidden relative">
-          {workspaces.map(ws => {
+          {(sessionLoaded ? workspaces : []).map(ws => {
             const isActive = ws.id === activeWorkspaceId
             const isReady = isActive || initializedWsIds.has(ws.id)
             return (
@@ -1289,23 +1333,4 @@ function findFirstLeaf(node: SplitNode): number | null {
 function countLeaves(node: SplitNode): number {
   if (node.type === 'leaf') return 1
   return countLeaves(node.first) + countLeaves(node.second)
-}
-
-// Sanitize a restored split tree: remove duplicate pane IDs (keep first occurrence only)
-function sanitizeSplitTree(node: SplitNode): SplitNode {
-  const seen = new Set<number>()
-  function walk(n: SplitNode): SplitNode | null {
-    if (n.type === 'leaf') {
-      if (seen.has(n.paneId)) return null // duplicate → prune
-      seen.add(n.paneId)
-      return n
-    }
-    const first = walk(n.first)
-    const second = walk(n.second)
-    if (first === null && second === null) return null
-    if (first === null) return second
-    if (second === null) return first
-    return { ...n, first, second }
-  }
-  return walk(node) || { type: 'leaf', paneId: node.type === 'leaf' ? node.paneId : findFirstLeaf(node)! }
 }

@@ -6,6 +6,8 @@
 // 默认：开发模式（未打包）开启；打包后关闭。
 // 打包后临时开启：设置环境变量 TTMUX_DEBUG=1 再启动。
 import { app } from 'electron'
+import { appendFileSync, existsSync, mkdirSync, statSync } from 'fs'
+import { join } from 'path'
 
 const enabled = (() => {
   if (process.env.TTMUX_DEBUG === '1') return true
@@ -25,6 +27,21 @@ export function mlog(tag: string, ...args: unknown[]): void {
 /** 警告始终输出 —— 它们代表真实异常，不该被静音 */
 export function mwarn(tag: string, ...args: unknown[]): void {
   console.warn(`[${tag}]`, ...args)
+}
+
+/** 白屏现场通常没有启动终端；生产包也保留有上限的错误日志，不记录终端内容。 */
+export function logRendererFailure(message: string): void {
+  mwarn('Renderer', message)
+  try {
+    const dir = join(app.getPath('userData'), 'logs')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'renderer-errors.log')
+    if (!existsSync(file) || statSync(file).size < 1024 * 1024) {
+      appendFileSync(file, `${new Date().toISOString()} ${message.slice(0, 4096)}\n`, 'utf8')
+    }
+  } catch (error) {
+    console.warn('[Renderer] 错误日志保存失败:', error)
+  }
 }
 
 export function isMainDebugEnabled(): boolean {

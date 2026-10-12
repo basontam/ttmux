@@ -5,6 +5,7 @@ type HotkeyMap = Record<string, () => void>
 export function useHotkeys(bindings: HotkeyMap) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
       const parts: string[] = []
       if (e.ctrlKey) parts.push('ctrl')
       if (e.shiftKey) parts.push('shift')

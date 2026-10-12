@@ -13,6 +13,8 @@
     "package:portable": "npm run build && electron-builder --win portable",
     "package:installer": "npm run build && electron-builder --win nsis",
     "test": "vitest run",
+    "test:ime": "node tests/run-electron.cjs ime-electron.cjs",
+    "test:session-flush": "node tests/run-electron.cjs session-flush-electron.cjs",
     "test:relay": "python3 -m unittest -v tests/relay_test.py"
   },
   "dependencies": {

@@ -48,7 +48,9 @@ declare global {
         toast: (title: string, body: string) => Promise<void>
         agentNeedsAttention: (info: { agent: string; tool: string; message: string }) => Promise<void>
       }
+      localTask: (ptyId: number) => Promise<{ sessionId: string; cwd: string; restoreCommand: string } | null>
       session: {
+        onFlush: (cb: () => Promise<void>) => () => void
         save: (data: any) => Promise<void>
         load: () => Promise<any>
         saveBuffer?: (key: string, content: string) => Promise<boolean>

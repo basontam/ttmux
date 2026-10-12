@@ -1,15 +1,25 @@
 // 会话持久化
 import { app, ipcMain } from 'electron'
 import { join } from 'path'
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, unlinkSync, statSync } from 'fs'
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, unlinkSync, statSync } from 'fs'
 
 export interface SessionData {
   version: number
   workspaces: {
     uuid: string
     name: string
+    topic?: string
     cwd: string
     splitLayout: any
+    activePaneIndex?: number
+    panes?: {
+      cwd: string
+      title: string
+      type: 'terminal' | 'browser'
+      url?: string
+      bufferKey?: string
+      restoreCommand?: string
+    }[]
   }[]
   activeWorkspaceIndex: number
   windowBounds?: { x: number; y: number; width: number; height: number }
@@ -21,11 +31,17 @@ function getSessionFile() {
   return join(dir, 'session.json')
 }
 
-export function saveSession(data: SessionData): void {
+export function saveSession(data: SessionData): boolean {
   try {
-    writeFileSync(getSessionFile(), JSON.stringify(data, null, 2), 'utf-8')
+    const file = getSessionFile()
+    // 完整写入临时文件后再替换，避免写入中断时截断上次的会话记录。
+    const temporaryFile = file + '.tmp'
+    writeFileSync(temporaryFile, JSON.stringify(data, null, 2), 'utf-8')
+    renameSync(temporaryFile, file)
+    return true
   } catch (e) {
     console.error('Failed to save session:', e)
+    return false
   }
 }
 

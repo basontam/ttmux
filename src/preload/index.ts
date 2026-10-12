@@ -81,7 +81,21 @@ contextBridge.exposeInMainWorld('ttmux', {
     agentNeedsAttention: (info: { agent: string; tool: string; message: string }) =>
       ipcRenderer.invoke('floatingBall:agentNeedsAttention', info),
   },
+  localTask: (ptyId: number) => ipcRenderer.invoke('pty:localTask', ptyId),
   session: {
+    onFlush: (cb: () => Promise<void>) => {
+      const handler = async (_event: Electron.IpcRendererEvent, id: string) => {
+        try {
+          await cb()
+          ipcRenderer.send('session:flushed', id, true)
+        } catch (error) {
+          console.error('[Session] 退出前保存失败:', error)
+          ipcRenderer.send('session:flushed', id, false)
+        }
+      }
+      ipcRenderer.on('session:flush', handler)
+      return () => ipcRenderer.removeListener('session:flush', handler)
+    },
     save: (data: any) => ipcRenderer.invoke('session:save', data),
     load: () => ipcRenderer.invoke('session:load'),
     // V6-2：终端滚动缓冲跨重启持久化

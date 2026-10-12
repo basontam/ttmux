@@ -1,0 +1,78 @@
+import type { PaneInfo, SplitNode, Workspace } from '../App'
+import type { SessionData } from '../../main/session'
+
+export function leafPaneIds(node: SplitNode): number[] {
+  return node.type === 'leaf' ? [node.paneId] : [...leafPaneIds(node.first), ...leafPaneIds(node.second)]
+}
+
+export function serializeWorkspaceSession(workspaces: Workspace[], panes: Map<number, PaneInfo>, activeId: number): SessionData {
+  return {
+    version: 2,
+    workspaces: workspaces.map(ws => ({
+      uuid: ws.uuid, name: ws.name, topic: ws.topic, cwd: ws.cwd || '', splitLayout: ws.splits,
+      activePaneIndex: leafPaneIds(ws.splits).indexOf(ws.activePaneId),
+      panes: leafPaneIds(ws.splits).map(id => {
+        const pane = panes.get(id)
+        if (!pane) throw new Error('工作区布局引用了不存在的终端')
+        return { cwd: pane.cwd, title: pane.title, type: pane.type, url: pane.url,
+          bufferKey: pane.bufferKey, restoreCommand: pane.restoreCommand }
+      }),
+    })),
+    activeWorkspaceIndex: workspaces.findIndex(ws => ws.id === activeId),
+  }
+}
+
+/** 每次启动分配新的运行时 ID，历史缓冲和任务身份只靠持久化字段关联。 */
+export function restoreWorkspacePanes(saved: SessionData['workspaces'][number], ws: Workspace, nextId: () => number): PaneInfo[] {
+  const panes: PaneInfo[] = []
+  function walk(node: any, depth = 0): SplitNode {
+    if (depth < 32 && node?.type === 'split' && node.first && node.second) {
+      return { type: 'split', direction: node.direction === 'vertical' ? 'vertical' : 'horizontal',
+        ratio: typeof node.ratio === 'number' ? Math.max(.05, Math.min(.95, node.ratio)) : .5,
+        first: walk(node.first, depth + 1), second: walk(node.second, depth + 1) }
+    }
+    const index = panes.length
+    const old = saved.panes?.[index]
+    const id = nextId()
+    const restoreCommand = typeof old?.restoreCommand === 'string' ? old.restoreCommand : undefined
+    panes.push({ id, ptyId: null, cwd: old?.cwd ?? saved.cwd ?? '', title: old?.title || 'PowerShell',
+      type: old?.type === 'browser' ? 'browser' : 'terminal', url: old?.url,
+      bufferKey: old?.bufferKey || `${ws.uuid.replace(/[^A-Za-z0-9_.-]/g, '')}-${index}`,
+      restoreCommand, startupCommand: old?.type === 'browser' ? undefined : restoreCommand })
+    return { type: 'leaf', paneId: id }
+  }
+  ws.splits = walk(saved.splitLayout)
+  ws.cwd = saved.cwd || ''
+  ws.topic = saved.topic || undefined
+  ws.activePaneId = panes[saved.activePaneIndex ?? 0]?.id ?? panes[0].id
+  return panes
+}
+
+/** 将外部启动器传来的路径和话题作为当前工作区的权威元数据。 */
+export function applyExternalWorkspaceMetadata(
+  workspace: Workspace,
+  cwd: string,
+  topic?: string,
+): Workspace {
+  const nextCwd = typeof cwd === 'string' ? cwd.trim() : ''
+  const nextTopic = typeof topic === 'string' ? topic.trim() : ''
+  const cwdChanged = (workspace.cwd || '') !== nextCwd
+  return {
+    ...workspace,
+    cwd: nextCwd,
+    gitBranch: cwdChanged || !nextCwd ? undefined : workspace.gitBranch,
+    topic: nextTopic || undefined,
+  }
+}
+
+/** 分屏增删只给新 pane 分配键，已有任务的键绝不重新编号。 */
+export function assignMissingBufferKeys(panes: Map<number, PaneInfo>, ids: number[], newKey: () => string): Map<number, PaneInfo> {
+  let result = panes
+  for (const id of ids) {
+    const pane = result.get(id)
+    if (!pane || pane.bufferKey) continue
+    if (result === panes) result = new Map(panes)
+    result.set(id, { ...pane, bufferKey: newKey() })
+  }
+  return result
+}

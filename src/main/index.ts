@@ -1,5 +1,8 @@
 // Electron 主进程 — 窗口管理 + PTY 进程池
-import { app, BrowserWindow, ipcMain, shell, Notification, webContents, nativeImage } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, Notification, webContents, nativeImage, dialog } from 'electron'
+import { requestSessionFlush } from './sessionFlush'
+import { findOwnedLocalTask } from './localTask'
+import { homedir } from 'os'
 import { join } from 'path'
 import * as pty from 'node-pty'
 import { saveSession, loadSession, setupSessionBufferIPC } from './session'
@@ -18,14 +21,40 @@ import { buildAppMenu, loadRecent, addRecent, clearRecent } from './appMenu'
 import { setupAutoUpdater, stopAutoUpdater } from './updater'
 import { createFloatingBall, destroyFloatingBall, getFloatingBallWindow } from './floatingBall'
 import { setupQuakeHotkey, teardownQuakeHotkey } from './hotkey'
-import { mlog } from './log'
+import { mlog, logRendererFailure } from './log'
 import { buildInstallCommand } from './usageRelay'
 import relaySource from '../../resources/remote/ttmux-relay.py?raw'
 import { type ProcessRecord, isProcessRecordMatch, isAgentProcessRecord, isAgentPgrepLine, isRemoteLauncherRecord, isRemoteLauncherPgrepLine } from './agentProcess'
 
 // 退出标志 — 区分"关闭窗口到托盘"和"真正退出"
 let isQuitting = false
-app.on('before-quit', () => {
+let savingBeforeQuit = false
+app.on('before-quit', event => {
+  if (isQuitting) return
+  const win = getMainWindowSafe()
+  if (!win) { isQuitting = true; return }
+  event.preventDefault()
+  if (savingBeforeQuit) return
+  savingBeforeQuit = true
+  void (async () => {
+    try {
+      await requestSessionFlush(win.webContents)
+    } catch (error) {
+      console.error('[Session] 退出前保存失败:', error)
+      const result = await dialog.showMessageBox({
+        type: 'warning', title: '会话尚未保存',
+        message: '未能确认会话和终端输出已保存。直接退出可能丢失最近的内容。',
+        buttons: ['取消退出', '仍然退出'], defaultId: 0, cancelId: 0,
+      })
+      if (result.response !== 1) return
+    } finally {
+      savingBeforeQuit = false
+    }
+    isQuitting = true
+    app.quit()
+  })()
+})
+app.on('will-quit', () => {
   isQuitting = true
   ptyProcesses.forEach(proc => { try { proc.kill() } catch {} })
   ptyProcesses.clear()
@@ -70,7 +99,7 @@ function readWindowsProcesses(): Promise<ProcessRecord[]> {
 
   windowsProcessSnapshotPromise = runProcessCommand('powershell', [
     '-NoProfile', '-NonInteractive', '-Command',
-    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress',
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ConvertTo-Json -Compress',
   ], 5000).then(output => {
     try {
       const parsed = JSON.parse(output.replace(/^\uFEFF/, '').trim())
@@ -167,7 +196,8 @@ function createWindow(): BrowserWindow {
     minHeight: 500,
     backgroundColor: '#ffffff',
     icon: windowIcon,
-    show: true,
+    // 首帧绘制完成后再显示，避免启动期间先弹出纯白窗口。
+    show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
       nodeIntegration: false,
@@ -175,6 +205,18 @@ function createWindow(): BrowserWindow {
       webviewTag: true,
     },
   })
+
+  win.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+    if (isMainFrame) logRendererFailure(`页面加载失败 code=${code} ${description} url=${url}`)
+  })
+  win.webContents.on('render-process-gone', (_event, details) => {
+    logRendererFailure(`渲染进程退出 reason=${details.reason} exitCode=${details.exitCode}`)
+  })
+  win.webContents.on('console-message', (_event, level, message, line, source) => {
+    if (level >= 3) logRendererFailure(`${source}:${line} ${message}`)
+  })
+  win.on('unresponsive', () => logRendererFailure('主窗口无响应'))
+  win.on('responsive', () => mlog('Renderer', '主窗口恢复响应'))
 
   // 开发模式用 vite dev server，生产模式加载打包文件
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -271,7 +313,8 @@ ipcMain.handle('pty:create', (_event, options: { cols: number; rows: number; cwd
       cols: options.cols || 120,
       rows: options.rows || 40,
       cwd: effectiveCwd,
-      env: { ...process.env } as Record<string, string>,
+      // Windows ConPTY 不会像 Unix PTY 一样根据 name 设置 TERM；SSH 需要真实终端能力。
+      env: { ...process.env, TERM: 'xterm-256color' } as Record<string, string>,
     })
 
     ptyProcesses.set(id, proc)
@@ -331,6 +374,12 @@ ipcMain.handle('pty:isProcessRunning', async (_event, id: number, processName: s
 })
 
 // 检测 PTY 的整个子进程树中是否有 Claude/Codex，避免把外部 Agent 的会话归到普通终端。
+ipcMain.handle('pty:localTask', async (_event, id: number) => {
+  const proc = ptyProcesses.get(id)
+  if (!proc || process.platform !== 'win32') return null
+  return findOwnedLocalTask(proc.pid, await readWindowsProcesses(), homedir())
+})
+
 ipcMain.handle('pty:isAgentRunning', async (_event, id: number) => {
   const proc = ptyProcesses.get(id)
   if (!proc) return false
@@ -418,8 +467,8 @@ ipcMain.handle('notify:toast', (_event, title: string, body: string) => {
 
 // ─── 会话 ───
 
-ipcMain.handle('session:save', (_event, data: any) => {
-  saveSession(data)
+  ipcMain.handle('session:save', (_event, data: any) => {
+    if (!saveSession(data)) throw new Error('会话保存失败')
   // workspace 增删或 cwd 变更后同步刷新路径白名单，
   // 否则新建 workspace 的文件树/预览会被 H-1 校验拦住
   refreshAllowedRoots()
@@ -518,7 +567,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   // 不退出 — 窗口关闭只是隐藏到托盘
-  // 真正退出由托盘 Quit 菜单触发 app.exit()
+  // 真正退出由托盘 Quit 菜单触发 app.quit()，先等待会话保存。
 })
 
 // ─── 工具函数 ───
