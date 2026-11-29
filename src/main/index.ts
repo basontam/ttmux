@@ -252,8 +252,8 @@ function createWindow(): BrowserWindow {
     releaseRemotes()
     logRendererFailure(`渲染进程退出 reason=${details.reason} exitCode=${details.exitCode}`)
   })
-  win.webContents.on('console-message', (_event, level, message, line, source) => {
-    if (level >= 3) logRendererFailure(`${source}:${line} ${message}`)
+  win.webContents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
+    if (level === 'error') logRendererFailure(`${sourceId}:${lineNumber} ${message}`)
   })
   win.on('unresponsive', () => logRendererFailure('主窗口无响应'))
   win.on('responsive', () => mlog('Renderer', '主窗口恢复响应'))

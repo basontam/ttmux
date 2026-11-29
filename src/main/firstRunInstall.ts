@@ -45,8 +45,9 @@ async function install(fs: Disk, source: string, target: string) {
   await fs.mkdir(parent, { recursive: true })
   if (relative(parent, await fs.realpath(parent))) throw Error('安装目录已重定向，未复制。')
   const stage = await fs.mkdtemp(join(parent, '.ttmux-install-'))
+  const stagedApp = join(stage, 'ttmux')
   try {
-    await fs.cp(source, stage, {
+    await fs.cp(source, stagedApp, {
       recursive: true, force: false, errorOnExist: true,
       filter: async path => {
         const stat = await fs.lstat(path)
@@ -55,11 +56,11 @@ async function install(fs: Disk, source: string, target: string) {
       },
     })
     for (const [i, name] of required.entries()) {
-      if ((await fs.stat(join(stage, name))).size !== sizes[i]) throw Error('复制不完整，未安装。')
+      if ((await fs.stat(join(stagedApp, name))).size !== sizes[i]) throw Error('复制不完整，未安装。')
     }
     // Windows cannot rename a directory over an existing directory. Never remove the target.
     if (await exists(fs, target)) throw Error(conflict)
-    await fs.rename(stage, target)
+    await fs.rename(stagedApp, target)
   } finally {
     await fs.rm(stage, { recursive: true, force: true })
   }

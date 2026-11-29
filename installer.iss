@@ -1,11 +1,16 @@
+#ifndef AppSourceDir
+  #define AppSourceDir "D:\ttmux-test\ttmux-win32-x64"
+#endif
+#define AppBuildVersion GetStringFileInfo(AppSourceDir + "\ttmux.exe", "ProductVersion")
+
 [Setup]
 AppName=ttmux
-AppVersion=0.4.1
+AppVersion={#AppBuildVersion}
 AppPublisher=basontam
 DefaultDirName={autopf}\ttmux
 DefaultGroupName=ttmux
 OutputDir=.\release
-OutputBaseFilename=ttmux-0.4.1-x64-setup
+OutputBaseFilename=ttmux-{#AppBuildVersion}-x64-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -15,7 +20,7 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 
 [Files]
-Source: "D:\ttmux-test\ttmux-win32-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\ttmux"; Filename: "{app}\ttmux.exe"

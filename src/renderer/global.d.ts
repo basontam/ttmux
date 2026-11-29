@@ -54,7 +54,8 @@ declare global {
         pickDir: () => Promise<string | null>
       }
       paste: {
-        image: () => Promise<string | null>
+        pathForFile: (file: File) => string
+        image: () => Promise<{ placeholder: string; path: string } | null>
         filePaths: (paths: string[]) => Promise<string | null>
       }
       notify: {

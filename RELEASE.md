@@ -10,10 +10,7 @@
 
 ### 1. 更新版本号
 
-修改两个文件中的版本号（假设新版本为 `X.Y.Z`）：
-
-- `package.json` → `"version": "X.Y.Z"`
-- `installer.iss` → `AppVersion=X.Y.Z` 和 `OutputBaseFilename=ttmux-X.Y.Z-x64-setup`
+在 `package.json` 中更新 `version`。Inno Setup 从打包生成的 `ttmux.exe` 读取产品版本，用于安装程序和文件名。
 
 ### 2. 构建
 

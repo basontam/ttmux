@@ -40,6 +40,7 @@ def run_relay(payload, home, env_extra=None, args=()):
     env.pop('TMUX', None)
     env.pop('TTMUX_RELAY_DEBUG', None)
     env['HOME'] = home
+    env['PYTHONIOENCODING'] = 'utf-8'
     if env_extra:
         env.update(env_extra)
     data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()

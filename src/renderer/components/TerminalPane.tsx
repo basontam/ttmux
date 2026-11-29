@@ -647,7 +647,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       // 2. 来自外部资源管理器的文件拖拽（dataTransfer.files）
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
         const cwd = pane.cwd || ''
-        const paths = Array.from(e.dataTransfer.files).map(f => f.path).filter(Boolean)
+        const paths = Array.from(e.dataTransfer.files, file => window.ttmux.paste.pathForFile(file)).filter(Boolean)
         if (paths.length > 0) {
           // 在 CWD 内的文件用相对路径，否则用完整路径
           const displayPaths = paths.map(p => {
@@ -910,7 +910,7 @@ async function handleSmartPaste(term: Terminal) {
   try {
     // 1. 先检查剪贴板是否有图片（截图）
     if (window.ttmux?.paste) {
-      const result: any = await window.ttmux.paste.image()
+      const result = await window.ttmux.paste.image()
       if (result && typeof result === 'object' && result.placeholder) {
         // 截图：插入 [img#N] 占位符，记录映射
         placeholderMap.set(result.placeholder, result.path)

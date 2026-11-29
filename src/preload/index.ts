@@ -1,5 +1,5 @@
 // Preload 脚本 — 安全地暴露 IPC API 给渲染进程
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 export type PtyApi = {
   create: (options: { cols: number; rows: number; cwd?: string }) => Promise<{ id: number; pid: number }>
@@ -91,6 +91,7 @@ contextBridge.exposeInMainWorld('ttmux', {
     pickDir: () => ipcRenderer.invoke('fs:pickDir'),
   },
   paste: {
+    pathForFile: (file: File) => webUtils.getPathForFile(file),
     image: () => ipcRenderer.invoke('paste:image'),
     filePaths: (paths: string[]) => ipcRenderer.invoke('paste:filePaths', paths),
   },

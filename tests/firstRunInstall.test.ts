@@ -62,6 +62,7 @@ describe('Windows first-run installation (isolated filesystem)', () => {
   it('never publishes or remembers an interrupted copy; the next launch can retry', async () => {
     const broken = Object.create(fs) as typeof fs
     broken.cp = async (_src, dest) => {
+      await fs.mkdir(dest)
       await fs.writeFile(join(String(dest), 'ttmux.exe'), 'partial')
       throw Error('disk full')
     }

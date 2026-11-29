@@ -3,7 +3,7 @@
 // 文件拖拽 → 插入路径到终端
 // 24h 自动清理过期截图
 
-import { ipcMain, clipboard } from 'electron'
+import { ipcMain, clipboard, nativeImage } from 'electron'
 import { join } from 'path'
 import { writeFileSync, mkdirSync, existsSync, readdirSync, statSync, unlinkSync } from 'fs'
 import { homedir } from 'os'
@@ -50,8 +50,12 @@ export function setupSmartPaste() {
   setInterval(cleanupExpired, 60 * 60 * 1000)
 
   // 处理截图粘贴：返回 { placeholder, path } 或 null
-  ipcMain.handle('paste:image', () => {
-    const img = clipboard.readImage()
+  ipcMain.handle('paste:image', async () => {
+    const items = await clipboard.read()
+    const item = items.find(entry => entry.types.includes('image/png') || entry.types.includes('image/jpeg'))
+    if (!item) return null
+    const blob = await item.getType(item.types.includes('image/png') ? 'image/png' : 'image/jpeg')
+    const img = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
     if (img.isEmpty()) return null
 
     ensureDir()
