@@ -9,7 +9,7 @@ import { join } from 'path'
 import * as pty from 'node-pty'
 import { RemoteAttach, probe } from './remoteAttach'
 import { discoverDirectory, setupRemoteFiles } from './remoteFiles'
-import { directoryReporter, FileDirectories, manualOrigin, type FileOrigin } from './fileDiscovery'
+import { directoryReporter, managedDirectoryReporter, FileDirectories, manualOrigin, type FileOrigin } from './fileDiscovery'
 import { binding, type RemoteBinding } from '../shared/remoteWorkspace'
 import { saveSession, loadSession, setupSessionBufferIPC } from './session'
 import { showToast } from './notify'
@@ -348,11 +348,26 @@ ipcMain.handle('pty:create', (event, options: { cols: number; rows: number; cwd?
     const send = (channel:string, data:unknown) => {
       if (!event.sender.isDestroyed()) event.sender.send(channel,id,data)
     }
-    const client = new RemoteAttach(binding(options.remote), {
+    const target = binding(options.remote)
+    // The PTY can report Claude's cwd before the independent attach proof returns.
+    let reported: string | undefined
+    let feed: ReturnType<typeof directoryReporter>
+    const resetReporter = () => {
+      reported = undefined
+      feed = managedDirectoryReporter(client.target, path => {
+        reported = path
+        if (client.status.phase === 'connected') remember()
+      })
+    }
+    const remember = () => {
+      if (reported) directoryHints.set(id, { key: 'tmux:' + id + ':' + client.target.identity, path: reported })
+    }
+    const client: RemoteAttach = new RemoteAttach(target, {
       spawn: (args,cols,rows) => pty.spawn('ssh',args,{ cols,rows,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'} }),
       probe,
-    }, data => send('pty:data',data), status => {
-      if (status.phase !== 'connected') forgetDirectory(id)
+    }, data => { feed(data); send('pty:data',data) }, status => {
+      if (status.phase === 'connected') remember()
+      else { forgetDirectory(id); resetReporter() }
       send('remote:status',status)
     }, options.cols,options.rows,options.ticket)
     remotes.set(id,client)
@@ -482,11 +497,12 @@ ipcMain.handle('remote:directory', (e,id:number) => { requireWorkspaceWindow(e);
 ipcMain.handle('remote:bindingRoot', (e,id:number,value:RemoteBinding) => {
   requireWorkspaceWindow(e)
   const client = remotes.get(id), b = binding(value)
-  if (!client || !b.root || client.target.host !== b.host || client.target.session !== b.session ||
-      (b.claudeSessionId && b.claudeSessionId !== client.target.claudeSessionId)) throw Error('工作区绑定不匹配')
-  if (client.target.root !== b.root) {
+  if (!client || client.target.host !== b.host || client.target.session !== b.session ||
+      (b.claudeSessionId && client.target.claudeSessionId && b.claudeSessionId !== client.target.claudeSessionId)) throw Error('工作区绑定不匹配')
+  if ((b.root && client.target.root !== b.root) || (b.claudeSessionId && !client.target.claudeSessionId)) {
     forgetDirectory(id)
-    client.target.root = b.root
+    if (b.root) client.target.root = b.root
+    if (b.claudeSessionId) client.target.claudeSessionId = b.claudeSessionId
   }
 })
 setupRemoteFiles(async (id,key) => {

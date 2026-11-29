@@ -10,7 +10,7 @@ import SettingsPanel from './components/SettingsPanel'
 import ClaudeUsageBar from './components/ClaudeUsageBar'
 import NewWorkspaceDialog from './components/NewWorkspaceDialog'
 import WorkspaceSwitcher from './components/WorkspaceSwitcher'
-import { binding, legacyLaunch, type FileDirectory, type RemoteBinding, type RemoteStatus } from '../shared/remoteWorkspace'
+import { binding, directAttachTarget, legacyLaunch, type FileDirectory, type RemoteBinding, type RemoteStatus } from '../shared/remoteWorkspace'
 import { useHotkeys } from './hooks/useHotkeys'
 import { applyExternalWorkspaceMetadata, assignMissingBufferKeys, restoreWorkspacePanes, serializeWorkspaceSession } from './utils/workspaceSession'
 import { applyLocalTasks, collectLocalTasks, type LocalTaskUpdate } from './utils/localTaskSession'
@@ -59,6 +59,7 @@ export interface PaneInfo {
   startupCommand?: string
   remote?: RemoteBinding
   remoteStatus?: RemoteStatus
+  remoteAttempt?: number
   launchTicket?: string
 }
 
@@ -365,15 +366,25 @@ export default function App() {
           const pane = prev.get(paneId)
           if (!pane || pane.ptyId !== ptyId) return prev
           const next = new Map(prev)
-          next.set(paneId, { ...pane, ptyId: null })
+          next.set(paneId, { ...pane, ptyId: null, remoteStatus: pane.remote ? { phase: 'paused', reason: '终端已退出' } : undefined })
           return next
         })
       }
     }
+    const failed = (e: Event) => {
+      const { paneId, attempt, reason } = (e as CustomEvent).detail
+      setPanes(prev => {
+        const pane = prev.get(paneId)
+        if (!pane?.remote || pane.ptyId != null || (pane.remoteAttempt ?? 0) !== attempt) return prev
+        return new Map(prev).set(paneId, { ...pane, launchTicket: undefined, remoteStatus: { phase: 'paused', reason } })
+      })
+    }
+    window.addEventListener('ttmux:remote-start-failed', failed)
     window.addEventListener('ttmux:pty-ready', handlePtyReady)
     const offPtyExit = window.ttmux?.pty?.onExit(handlePtyExit)
     return () => {
       window.removeEventListener('ttmux:pty-ready', handlePtyReady)
+      window.removeEventListener('ttmux:remote-start-failed', failed)
       offPtyExit?.()
     }
   }, [])
@@ -431,8 +442,12 @@ export default function App() {
         if (stopped) return
         setLocated(prev => dir ? prev && prev.id === filePty && prev.dir.key === dir.key && prev.dir.root === dir.root && prev.dir.error === dir.error
           ? prev : {id:filePty!,dir} : null)
-        if (dir && shown !== dir.connection) setRightPaneType('files')
-        shown = dir?.connection || ''
+        const project = dir?.root ? JSON.stringify([dir.connection, dir.root, !!dir.loginFallback]) : ''
+        if (project && shown !== project) {
+          setRightPaneType('files')
+          focusRemoteFiles(n => n + 1)
+        }
+        shown = project
       } catch { if (!stopped) setLocated(null) }
       finally { if (!stopped) timer = setTimeout(check, 2500) }
     }
@@ -856,8 +871,8 @@ export default function App() {
             const cwd: string = typeof params?.cwd === 'string' ? params.cwd.trim() : ''
             const topic: string = typeof params?.topic === 'string' ? params.topic.trim() : ''
             const reuse: boolean = params?.reuse === true
-            const legacy = legacyLaunch(cmd)
-            const remote = params?.remote ? binding(params.remote) : legacy?.remote
+            const legacy = legacyLaunch(cmd, params?.workspaceDirectory, params?.claudeSessionId)
+            const remote = params?.remote ? binding(params.remote) : legacy?.remote ?? directAttachTarget(cmd)
             if (params?.remote && cmd) { reply({warning:'结构化接回请求不能包含启动命令',delivered:false}); break }
             // ServerSync 的 SSH 入口会挂接远端 tmux；普通命令不自动重放。
             const restoreCommand = /^ssh(?:\.exe)?\s/i.test(cmd.trim()) ? cmd : undefined
@@ -876,14 +891,15 @@ export default function App() {
               const current = panesRef.current.get(targetPane)
               if (remote || current?.remote) {
                 if (!remote || current?.remote?.host!==remote.host || current.remote.session!==remote.session ||
-                    (remote.claudeSessionId && remote.claudeSessionId!==current.remote.claudeSessionId)) {
+                    (remote.claudeSessionId && current.remote.claudeSessionId && remote.claudeSessionId!==current.remote.claudeSessionId)) {
                   reply({warning:'此工作区绑定不同的终端，未发送命令',delivered:false}); break
                 }
-                if (remote.root && current.remote.root !== remote.root) {
+                if ((remote.root && current.remote.root !== remote.root) || (remote.claudeSessionId && !current.remote.claudeSessionId)) {
                   if (current.ptyId!=null) await window.ttmux.remote.bindingRoot(current.ptyId,remote)
                   setPanes(prev => {
                     const p = prev.get(targetPane)
-                    return p?.remote ? new Map(prev).set(p.id,{...p,remote:{...p.remote,root:remote.root}}) : prev
+                    return p?.remote ? new Map(prev).set(p.id,{...p,remote:{...p.remote,
+                      root:remote.root || p.remote.root, claudeSessionId:remote.claudeSessionId || p.remote.claudeSessionId}}) : prev
                   })
                 }
                 const status = current.ptyId!=null ? await window.ttmux.remote.status(current.ptyId) : undefined
@@ -1114,6 +1130,28 @@ export default function App() {
             panes={panes}
             workspaces={workspaces}
             activeId={activeWorkspaceId}
+            onReconnect={(wsId, paneId) => {
+              const pane = panes.get(paneId)
+              if (!pane?.remote) return
+              setActiveWorkspaceId(wsId)
+              setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, activePaneId: paneId, unread: false } : ws))
+              if (pane.ptyId != null) {
+                const id = pane.ptyId
+                void window.ttmux.remote.retry(id).catch(() => {
+                  setPanes(prev => {
+                    const p = prev.get(paneId)
+                    if (!p?.remote || p.ptyId !== id || p.remoteStatus?.phase === 'connected') return prev
+                    return new Map(prev).set(paneId, { ...p, remoteStatus: { phase: 'paused', reason: '无法请求重连，请重试' } })
+                  })
+                })
+              } else {
+                setPanes(prev => {
+                  const p = prev.get(paneId)
+                  if (!p?.remote || p.ptyId != null || p.remoteStatus?.phase !== 'paused') return prev
+                  return new Map(prev).set(paneId, { ...p, launchTicket: undefined, remoteStatus: { phase: 'connecting' }, remoteAttempt: (p.remoteAttempt ?? 0) + 1 })
+                })
+              }
+            }}
             onSelect={(id) => {
               setActiveWorkspaceId(id)
               setWorkspaces(prev => prev.map(ws => ws.id === id ? { ...ws, unread: false } : ws))

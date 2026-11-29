@@ -39,7 +39,10 @@ async function run() {
           uuid: name,
           name,
           cwd: '',
-          splitLayout: { type: 'leaf' },
+          activePaneIndex: name === 'Alpha' ? 1 : 0,
+          splitLayout: name === 'Alpha'
+            ? { type:'split', direction:'vertical', first:{type:'leaf'}, second:{type:'leaf'} }
+            : { type:'leaf' },
           panes: [
             {
               type: 'terminal',
@@ -47,6 +50,7 @@ async function run() {
               title: name,
               remote: name === 'Alpha' ? { host: 'fixture', session: name } : undefined,
             },
+            ...(name === 'Alpha' ? [{ type:'terminal', cwd:'', title:'Local shell' }] : []),
           ],
         })),
       }
@@ -56,7 +60,12 @@ async function run() {
         localTask: asyncNoop,
         config: { load: async () => ({}) },
         pty: {
-          create: async () => ({ id: ++seq, pid: 0 }),
+          create: async ({remote,ticket}) => {
+            if (remote && !window.failedOnce) { window.failedOnce = true; throw Error('fixture terminal unavailable') }
+            const id = ++seq
+            if (remote) { window.remoteId = id; if (ticket) throw Error('unexpected bootstrap ticket') }
+            return {id, pid:0}
+          },
           onData: () => noop,
           onExit: () => noop,
           resize: asyncNoop,
@@ -74,15 +83,17 @@ async function run() {
         },
         fs: { readFile: async (s) => 'preview ' + s, gitBranch: asyncNoop },
         remote: {
-          directory: async (id) => id !== 1 && window.fixtureExited ? null : ({
-            connection:'ssh:' + id, key:'view:' + id, host:'fixture', root:id === 1 ? window.fixtureRoot || '/Alpha' : '/Bravo',
+          directory: async (id) => id !== window.remoteId && window.fixtureExited ? null : ({
+            connection:'ssh:' + id, key:'view:' + id, host:'fixture', root:id === window.remoteId ? window.fixtureRoot || '/Alpha' : '/Bravo',
           }),
           bindingRoot: async (_id, target) => { window.fixtureRoot = target.root },
           prefer: asyncNoop,
           status: async () => ({ phase }),
           retry: async (id) => {
-            phase = 'connected'
+            if (id !== window.remoteId) throw Error('wrong reconnect target')
+            phase = 'connecting'
             listener(id, { phase })
+            window.prove = () => { phase = 'connected'; listener(id, {phase}) }
           },
           wake: asyncNoop,
           onStatus: (f) => {
@@ -102,7 +113,13 @@ async function run() {
       }
     })
     await page.goto('https://ttmux.test/')
-    await page.getByRole('button', { name: '重新连接' }).first().click()
+    await page.getByText('fixture terminal unavailable', {exact:true}).waitFor()
+    const reconnect = page.getByRole('button', { name:'重新连接', exact:true })
+    await reconnect.click()
+    await reconnect.click()
+    await page.getByText('正在接回', {exact:true}).waitFor()
+    assert.equal(await page.getByText('已连接', {exact:true}).count(), 0)
+    await page.evaluate(() => window.prove())
     await page.getByText('已连接', { exact: true }).first().waitFor()
     await page.getByRole('button', { name: 'report.txt', exact: true }).click()
     await page.getByText(/preview \/fixture\/\d+\/report.txt/).waitFor()
@@ -112,6 +129,8 @@ async function run() {
     await page.getByTitle('Close panel', {exact:true}).click()
     await page.waitForTimeout(2800)
     assert.equal(await page.getByText('fixture:/Alpha/').count(),0)
+    await page.evaluate(() => { window.fixtureRoot = '/session-project' })
+    await page.getByText('fixture:/session-project/').waitFor()
     await page.evaluate(() => window.fakeRequest({id:1,action:'run_workspace',params:{
       reuse:true,name:'Alpha',remote:{host:'fixture',session:'Alpha',root:'/existing-project'},
     }}))

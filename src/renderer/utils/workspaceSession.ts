@@ -1,6 +1,6 @@
 import type { PaneInfo, SplitNode, Workspace } from '../App'
 import type { SessionData } from '../../main/session'
-import { binding, legacyLaunch } from '../../shared/remoteWorkspace'
+import { binding, directAttachTarget, legacyLaunch } from '../../shared/remoteWorkspace'
 
 export function leafPaneIds(node: SplitNode): number[] {
   return node.type === 'leaf' ? [node.paneId] : [...leafPaneIds(node.first), ...leafPaneIds(node.second)]
@@ -37,7 +37,7 @@ export function restoreWorkspacePanes(saved: SessionData['workspaces'][number], 
     const id = nextId()
     const restoreCommand = typeof old?.restoreCommand === 'string' ? old.restoreCommand : undefined
     let remote
-    try { if (old?.type !== 'browser') remote = old?.remote ? binding(old.remote) : legacyLaunch(restoreCommand)?.remote } catch { /* invalid legacy binding stays offline */ }
+    try { if (old?.type !== 'browser') remote = old?.remote ? binding(old.remote) : legacyLaunch(restoreCommand)?.remote ?? directAttachTarget(restoreCommand) } catch { /* invalid legacy binding stays offline */ }
     const startup = old?.remote || remote || /^\s*ssh(?:\.exe)?\s/i.test(restoreCommand || '') ? undefined : restoreCommand
     panes.push({ id, ptyId: null, cwd: old?.cwd ?? saved.cwd ?? '', title: old?.title || 'PowerShell',
       type: old?.type === 'browser' ? 'browser' : 'terminal', url: old?.url,

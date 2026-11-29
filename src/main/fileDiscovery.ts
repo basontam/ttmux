@@ -86,7 +86,7 @@ export function manualOrigin(shellPid: number, records: ProcessRecord[]): FileOr
 }
 
 // Only live PTY output is passed here, never scrollback. A report can name a path, not a host.
-export function directoryReporter(onPath: (path: string) => void) {
+export function directoryReporter(onPath: (path: string, claudeSessionId?: string) => void) {
   let tail = ''
   return (chunk: string) => {
     const s = tail + chunk
@@ -95,16 +95,27 @@ export function directoryReporter(onPath: (path: string) => void) {
     while ((m = re.exec(s))) {
       end = re.lastIndex
       try {
-        const path = m[1].startsWith('7;')
-          ? decodeURIComponent(new URL('file://' + m[2]).pathname)
-          : parseRelayPayload(Buffer.from(m[2], 'base64').toString())?.cwd
-        if (projectPath(path) && !/^\/[A-Z]:\//i.test(path)) onPath(path)
+        const shell = m[1].startsWith('7;')
+        const relay = shell ? undefined : parseRelayPayload(Buffer.from(m[2], 'base64').toString())
+        const path = shell ? decodeURIComponent(new URL('file://' + m[2]).pathname) : relay?.cwd
+        if (projectPath(path) && !/^\/[A-Z]:\//i.test(path)) onPath(path, relay?.sid)
       } catch { /* malformed report */ }
     }
     const pos = s.lastIndexOf('\x1b]')
     tail = pos >= end && s.length - pos <= 12000 && !s.slice(pos + 2).includes('\x07')
       ? s.slice(pos) : s.endsWith('\x1b') ? '\x1b' : ''
   }
+}
+
+export function managedDirectoryReporter(target: { root?: string; claudeSessionId?: string }, onPath: (path: string) => void) {
+  let claudeReported = false
+  return directoryReporter((path, sid) => {
+    if (sid) {
+      if (target.claudeSessionId && target.claudeSessionId !== sid) return
+      claudeReported = true
+    } else if (target.root || claudeReported) return
+    onPath(path)
+  })
 }
 
 export class FileDirectories {
@@ -122,11 +133,21 @@ export class FileDirectories {
       this.entries.set(id, e)
     }
     const entry = e
-    if (!e.pending && !e.view.root && Date.now() >= e.retryAt) {
+    if (!e.pending && Date.now() >= e.retryAt) {
       e.pending = this.resolve(origin, hint, e.lifetime.signal).then(result => {
         if (!projectPath(result.root)) throw Error('目录不可用')
-        entry.view = { key: token, connection: origin.key, host: origin.host, root: result.root, loginFallback: result.loginFallback }
+        if (this.entries.get(id) !== entry) return
+        if (entry.view.root && entry.view.root !== result.root) {
+          entry.lifetime.abort()
+          entry.lifetime = new AbortController()
+        }
+        entry.view = { key: JSON.stringify([token, result.root]), connection: origin.key, host: origin.host, root: result.root, loginFallback: result.loginFallback }
+        // A tmux pane can change cwd without emitting OSC; a missing project may also appear later.
+        entry.retryAt = !result.loginFallback && result.root === (hint || origin.root) ? Infinity : Date.now() + 10000
       }).catch(() => {
+        if (this.entries.get(id) !== entry) return
+        entry.lifetime.abort()
+        entry.lifetime = new AbortController()
         entry.view = { key: token, connection: origin.key, host: origin.host, error: '无法读取远端目录，请检查 SSH 登录状态、Python 3 和目录权限' }
         entry.retryAt = Date.now() + 30000
       }).finally(() => { entry.pending = undefined })

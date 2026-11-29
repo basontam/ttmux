@@ -1,6 +1,7 @@
 ﻿import React, { useState, useRef, useCallback, useEffect } from 'react'
 import type { Workspace, Notification, PaneInfo } from '../App'
 import UpdateBar from './UpdateBar'
+import { leafPaneIds } from '../utils/workspaceSession'
 
 function formatRelativeTime(ts: number): string {
   const diff = Date.now() - ts
@@ -18,6 +19,7 @@ interface Props {
   workspaces: Workspace[]
   activeId: number
   onSelect: (id: number) => void
+  onReconnect: (workspaceId: number, paneId: number) => void
   onAdd: () => void
   onClose: (id: number) => void
   onRename: (id: number, name: string) => void
@@ -30,7 +32,7 @@ const MIN_WIDTH = 160
 const MAX_WIDTH = 500
 const STORAGE_KEY = 'ttmux.sidebar.width'
 
-export default function Sidebar({ panes, workspaces, activeId, onSelect, onAdd, onClose, onRename, onChangeCwd, onSettings, notifications }: Props) {
+export default function Sidebar({ panes, workspaces, activeId, onSelect, onReconnect, onAdd, onClose, onRename, onChangeCwd, onSettings, notifications }: Props) {
   const [renamingId, setRenamingId] = useState<number | null>(null)
   const [renameValue, setRenameValue] = useState('')
 
@@ -100,8 +102,7 @@ export default function Sidebar({ panes, workspaces, activeId, onSelect, onAdd, 
         {workspaces.map(ws => {
           const wsNotifs = notifications.filter(n => n.workspaceId === ws.id && !n.read)
           const isRenaming = renamingId === ws.id
-          const pane = panes.get(ws.activePaneId)
-          const status = pane?.remoteStatus
+          const remotePanes = leafPaneIds(ws.splits).map(id => panes.get(id)).filter((p): p is PaneInfo => !!p?.remote)
 
           return (
             <div
@@ -178,13 +179,21 @@ export default function Sidebar({ panes, workspaces, activeId, onSelect, onAdd, 
                 </div>
               </div>
 
-              {/* 当前关联的 Claude 对话话题 */}
-              {pane?.remote && !isRenaming && <div className="pl-5 mt-1 text-xs text-text-muted" title={status?.reason}>
-                {status?.phase==='connected' ? '已连接' : status?.phase==='paused' ? status.reason : status?.phase==='waiting' ? '已断开' : '正在接回'}
-                {(status?.phase==='waiting'||status?.phase==='paused') && <button className="ml-2 text-accent" onClick={e=>{
-                  e.stopPropagation(); if (pane.ptyId!=null) void window.ttmux.remote.retry(pane.ptyId)
-                }}>重新连接</button>}
-              </div>}
+              {!isRenaming && remotePanes.map(pane => {
+                const status = pane.remoteStatus
+                const unopened = !status && pane.ptyId == null && ws.id !== activeId
+                const retry = status?.phase === 'waiting' || status?.phase === 'paused'
+                const label = status?.phase === 'connected' ? '已连接' : retry ? '已断开连接' : unopened ? '等待接回' : '正在接回'
+                const target = pane.remote!.host + ':' + pane.remote!.session
+                return <div key={pane.id} className="pl-5 mt-1 flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
+                  {remotePanes.length > 1 && <span className="truncate max-w-full" title={target}>{pane.remote!.session}</span>}
+                  <span role="status" title={status?.reason || target}>{label}</span>
+                  {(retry || unopened) && <button type="button" className="shrink-0 text-accent hover:underline focus-visible:underline"
+                    title={'重新连接 ' + target} onDoubleClick={e => e.stopPropagation()}
+                    onClick={e => { e.stopPropagation(); onReconnect(ws.id, pane.id) }}>重新连接</button>}
+                  {status?.phase === 'paused' && status.reason && <span className="basis-full break-words">{status.reason}</span>}
+                </div>
+              })}
               {ws.topic && !isRenaming && (
                 <div className="mt-1 text-xs text-text-placeholder pl-5 truncate flex items-center gap-1" title={ws.topic}>
                   <span className="text-accent-green flex-shrink-0">💬</span>

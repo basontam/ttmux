@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { applyExternalWorkspaceMetadata, assignMissingBufferKeys, restoreWorkspacePanes, serializeWorkspaceSession } from '../src/renderer/utils/workspaceSession'
 import type { PaneInfo, Workspace } from '../src/renderer/App'
+import { directAttachTarget } from '../src/shared/remoteWorkspace'
 
 const workspace = (): Workspace => ({ id: 7, uuid: 'ws-test', name: '远端任务', unread: false,
   splits: { type: 'split', direction: 'horizontal', ratio: .6,
@@ -24,10 +25,25 @@ describe('工作区任务恢复', () => {
     expect(restored.map(p => p.id)).toEqual([101, 102])
     expect(restored.map(p => p.ptyId)).toEqual([null, null])
     expect(restored.map(p => p.startupCommand)).toEqual([undefined, local])
-    expect(restored[0].restoreCommand).toBe(command) // preserve legacy data without replaying arbitrary SSH
+    expect(restored[0].remote?.session).toBe('serversync-example')
+    expect(restored[0].restoreCommand).toBeUndefined()
     expect(restored.map(p => p.bufferKey)).toEqual(['stable-2', 'stable-5'])
     expect(next.activePaneId).toBe(102)
     expect(next.topic).toBe('同步远端 Claude 会话')
+  })
+
+  it('只恢复旧 SSH 记录中明确命名的 tmux，不重放原命令或丢弃 SSH 路由选项', () => {
+    expect(directAttachTarget("ssh.exe -tt 'demo' 'exec tmux attach -t =预算'")).toMatchObject({host:'demo',session:'预算'})
+    for (const cmd of ['ssh -t host', 'ssh -t host tmux a', 'ssh -p 2222 -t host tmux a -t demo',
+      "ssh -t host 'tmux attach -t demo; echo next'", 'ssh -t host tmux new-session -s demo']) {
+      expect(directAttachTarget(cmd)).toBeUndefined()
+      const ws = workspace()
+      const saved = serializeWorkspaceSession([ws], new Map([[2,pane(2,cmd)],[5,pane(5)]]),ws.id)
+      const restored = restoreWorkspacePanes(saved.workspaces[0],ws,() => 42)[0]
+      expect(restored.remote).toBeUndefined()
+      expect(restored.startupCommand).toBeUndefined()
+      expect(restored.restoreCommand).toBe(cmd)
+    }
   })
 
   it('外部启动器切换到无路径会话时清除旧文件夹、分支和话题', () => {

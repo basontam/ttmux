@@ -54,6 +54,14 @@ describe.skipIf(process.platform === 'win32')('remote file transfer through isol
       vi.stubEnv('TTMUX_TEST_DIR',root)
       const managed = { key:'bound', host:'fixture', session:'demo', identity:'15:$3:1234' }
       expect(await discoverDirectory(managed, undefined, signal)).toMatchObject({root})
+      const work = join(dir, '会话 目录')
+      await mkdir(work)
+      expect(await discoverDirectory({...managed,root}, work, signal)).toMatchObject({root:work})
+      expect(await discoverDirectory({...managed,root}, join(dir, 'container-only'), signal)).toMatchObject({root})
+      expect(await discoverDirectory({...managed,root:join(dir,'moved')}, undefined, signal)).toMatchObject({root})
+      const alias = join(dir, 'linked-project')
+      await symlink(work, alias)
+      expect(await discoverDirectory(ssh, alias, signal)).toMatchObject({root:work})
       await expect(discoverDirectory({...managed,identity:'16:$3:1234'}, undefined, signal)).rejects.toThrow()
       const payload = Buffer.from([0, 254, 13, 10, 65])
       await writeFile(join(root, "July's 预算.bin"), payload)
@@ -99,5 +107,5 @@ describe.skipIf(process.platform === 'win32')('remote file transfer through isol
       vi.unstubAllEnvs()
       await rm(dir, { recursive: true, force: true })
     }
-  })
+  }, 20000)
 })

@@ -584,6 +584,9 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       }).catch((err: any) => {
         if (disposed) return
         t.write(`\r\n\x1b[31m[ERROR] PTY creation failed: ${err.message}\x1b[0m\r\n`)
+        if (pane.remote) window.dispatchEvent(new CustomEvent('ttmux:remote-start-failed', {
+          detail: { paneId: pane.id, attempt: pane.remoteAttempt ?? 0, reason: err.message || '无法打开远端终端' },
+        }))
       })
     }
 

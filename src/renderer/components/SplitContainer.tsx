@@ -56,6 +56,7 @@ export default function SplitContainer(props: Props) {
         <div className="flex-1 relative overflow-hidden">
           {pane.type === 'terminal' ? (
             <TerminalPane
+              key={pane.id + ':' + (pane.remoteAttempt ?? 0)}
               pane={pane}
               onNotification={(title, body, agent) => onNotification(pane.id, title, body, agent)}
               onUrlDetected={(url, reason) => onUrlDetected?.(pane.id, url, reason)}

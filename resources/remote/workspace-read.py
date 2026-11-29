@@ -9,23 +9,29 @@ import sys
 
 def perform(req):
     if req["op"] == "directory":
-        path = req.get("root")
+        def existing(candidate):
+            if not candidate or not os.path.isabs(candidate) or ".." in candidate.split("/"):
+                return None
+            if not os.path.isdir(candidate):
+                return None
+            # Resolve the selected root once; subsequent traversal still disallows symlink entries.
+            resolved = os.path.realpath(candidate)
+            return resolved if resolved != "/" else None
+
+        path = existing(req.get("hint")) or existing(req.get("root"))
         if not path and req.get("session"):
             line = subprocess.check_output([
                 "tmux", "display-message", "-p", "-t", "=" + req["session"] + ":",
                 "#{pid}:#{session_id}:#{session_created} #{pane_current_path}",
             ], timeout=4).decode().rstrip("\n")
-            identity, _, path = line.partition(" ")
+            identity, _, pane_path = line.partition(" ")
             if req.get("identity") and identity != req["identity"]:
                 raise ValueError("tmux identity changed")
-            if not path:
-                raise ValueError("tmux has no current directory")
+            path = existing(pane_path)
         fallback = False
         if not path and req.get("manual"):
-            path = req.get("hint")
-            if not path or not os.path.isdir(path):
-                path, fallback = os.getcwd(), True
-        if not path or path == "/" or not os.path.isabs(path) or not os.path.isdir(path):
+            path, fallback = existing(os.getcwd()), True
+        if not path:
             raise ValueError("workspace directory unavailable")
         print(json.dumps({"root": path, "loginFallback": fallback}))
         return

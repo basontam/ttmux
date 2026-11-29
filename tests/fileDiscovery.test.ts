@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { directoryReporter, FileDirectories, manualOrigin } from '../src/main/fileDiscovery'
+import { directoryReporter, managedDirectoryReporter, FileDirectories, manualOrigin } from '../src/main/fileDiscovery'
 import { legacyLaunch } from '../src/shared/remoteWorkspace'
 import { quote } from '../src/main/remoteAttach'
 
@@ -25,7 +25,11 @@ describe('automatic remote Files', () => {
     const root = "/srv/工作/July's notes"
     const script = "if tmux has-session -t '=demo' 2>/dev/null; then exec sh -c 'attach' 'serversync-client:" +
       'ab'.repeat(16) + "'; else mkdir -p " + quote(root) + " && exec sh -c 'start'; fi"
-    expect(legacyLaunch("ssh -t 'example' '" + script.replaceAll("'","''") + "'")?.remote.root).toBe(root)
+    const cmd = "ssh -t 'example' '" + script.replaceAll("'","''") + "'"
+    expect(legacyLaunch(cmd)?.remote.root).toBe(root)
+    const sid = '11111111-aaaa-bbbb-cccc-123456789abc'
+    expect(legacyLaunch(cmd, '/actual project', sid)?.remote).toMatchObject({root:'/actual project',claudeSessionId:sid})
+    expect(legacyLaunch(cmd, 'C:\\local')?.remote.root).toBe(root)
   })
   it('only accepts a path from a live directory report, including fragmented UTF-8 and usage frames', () => {
     const seen = vi.fn(), feed = directoryReporter(seen)
@@ -33,7 +37,29 @@ describe('automatic remote Files', () => {
     const frame = Buffer.from(JSON.stringify({v:1,kind:'status',sid:'abc',cwd:'/srv/预算'})).toString('base64')
     feed('\x1b]777;ttmux;usage;' + frame + '\x1b'); feed('\\')
     feed('\x1b]7;file://local/C:/Users/person\x07')
-    expect(seen.mock.calls).toEqual([['/srv/July work'],['/srv/预算']])
+    expect(seen.mock.calls).toEqual([['/srv/July work',undefined],['/srv/预算','abc']])
+  })
+  it('follows the bound Claude session, not shell startup frames or another Claude SID', () => {
+    const seen = vi.fn(), feed = managedDirectoryReporter({root:'/configured', claudeSessionId:'bound'},seen)
+    const frame = (sid:string, cwd:string) => '\x1b]777;ttmux;usage;' + Buffer.from(JSON.stringify({v:1,kind:'status',sid,cwd})).toString('base64') + '\x07'
+    feed('\x1b]7;file://host/home/test\x07')
+    feed(frame('other','/wrong'))
+    feed(frame('bound','/projects/active'))
+    feed('\x1b]7;file://host/home/test\x07')
+    expect(seen.mock.calls).toEqual([['/projects/active']])
+  })
+  it('rechecks fallback roots and invalidates file handles after discovery without new terminal output', async () => {
+    vi.useFakeTimers()
+    try {
+      const resolve = vi.fn().mockResolvedValueOnce({root:'/home/test',loginFallback:true}).mockResolvedValue({root:'/projects/active'})
+      const dirs = new FileDirectories(resolve), origin = {key:'one',host:'test',manual:true}
+      const home = await dirs.locate(2,origin,'/projects/active'), client = dirs.client(2,home!.key)
+      vi.advanceTimersByTime(10001)
+      const next = await dirs.locate(2,origin,'/projects/active')
+      expect(next?.root).toBe('/projects/active')
+      expect(client.lifetime.signal.aborted).toBe(true)
+      expect(() => dirs.client(2,home!.key)).toThrow()
+    } finally { vi.useRealTimers() }
   })
   it('deduplicates probes and revokes old file operations when the same pane switches SSH or cwd', async () => {
     const resolve = vi.fn(async (o, hint) => ({root: hint || '/srv/' + o.host}))
