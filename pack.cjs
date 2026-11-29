@@ -17,6 +17,7 @@ packager({
   ],
   asar: { unpackDir: '**/node_modules/{node-pty,ssh2}/**' },
   ignore: [
+    /^\/node_modules\/\.(?:vite|vite-temp|vitest-cache)(?:\/|$)/,
     /^\/src/,
     /^\/target/,
     /^\/release/,

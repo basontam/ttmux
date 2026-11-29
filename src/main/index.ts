@@ -7,7 +7,7 @@ import { findOwnedLocalTask } from './localTask'
 import { homedir } from 'os'
 import { join } from 'path'
 import * as pty from 'node-pty'
-import { RemoteAttach, probe } from './remoteAttach'
+import { RemoteAttach, probe, sshExecutable } from './remoteAttach'
 import { discoverDirectory, setupRemoteFiles } from './remoteFiles'
 import { directoryReporter, managedDirectoryReporter, FileDirectories, manualOrigin, type FileOrigin } from './fileDiscovery'
 import { binding, type RemoteBinding } from '../shared/remoteWorkspace'
@@ -363,7 +363,7 @@ ipcMain.handle('pty:create', (event, options: { cols: number; rows: number; cwd?
       if (reported) directoryHints.set(id, { key: 'tmux:' + id + ':' + client.target.identity, path: reported })
     }
     const client: RemoteAttach = new RemoteAttach(target, {
-      spawn: (args,cols,rows) => pty.spawn('ssh',args,{ cols,rows,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'} }),
+      spawn: (args,cols,rows) => pty.spawn(sshExecutable,args,{ cols,rows,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'} }),
       probe,
     }, data => { feed(data); send('pty:data',data) }, status => {
       if (status.phase === 'connected') remember()

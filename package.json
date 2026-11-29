@@ -1,6 +1,6 @@
 {
   "name": "ttmux",
-  "version": "0.7.6",
+  "version": "0.7.7",
   "type": "module",
   "description": "AI-native terminal multiplexer for Windows — cmux-inspired",
   "main": "dist/main/index.cjs",

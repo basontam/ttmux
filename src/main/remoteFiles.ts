@@ -8,7 +8,7 @@ import { homedir } from 'os'
 import { Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import { promisify } from 'util'
-import { quote, sshArgs } from './remoteAttach'
+import { quote, sshArgs, sshExecutable } from './remoteAttach'
 import type { FileClient, FileOrigin } from './fileDiscovery'
 import helper from '../../resources/remote/workspace-read.py?raw'
 
@@ -21,7 +21,7 @@ function helperArgs(target: FileOrigin, req: object) {
     'python3 -I -B -c ' + quote(helper) + ' ' + quote(encoded)]
 }
 export async function discoverDirectory(target: FileOrigin, hint: string | undefined, signal: AbortSignal) {
-  const {stdout} = await exec('ssh', helperArgs(target, { op: 'directory', root: target.root,
+  const {stdout} = await exec(sshExecutable, helperArgs(target, { op: 'directory', root: target.root,
     session: target.session, identity: target.identity, hint, manual: target.manual }), {
     windowsHide: true, timeout: 13000, maxBuffer: 8192, signal,
   })
@@ -44,7 +44,7 @@ async function json(
   signal: AbortSignal,
   extra?: Record<string, unknown>,
 ) {
-  const { stdout } = await exec('ssh', args(client, op, path, extra), {
+  const { stdout } = await exec(sshExecutable, args(client, op, path, extra), {
     windowsHide: true,
     timeout: 15000,
     maxBuffer: 1024 * 1024,
@@ -129,7 +129,7 @@ export function setupRemoteFiles(
       }
       signal.throwIfAborted()
       stage = join(dirname(dest), '.ttmux-' + randomUUID() + '.part')
-      const ssh = spawn('ssh', args(c, 'read', path, { version }), {
+      const ssh = spawn(sshExecutable, args(c, 'read', path, { version }), {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         signal,

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { attachScript, proofScript, verifyProof, RemoteAttach } from '../src/main/remoteAttach'
+import { attachScript, proofScript, verifyProof, RemoteAttach, sshExecutable } from '../src/main/remoteAttach'
 import { binding } from '../src/shared/remoteWorkspace'
 import { legacyLaunch } from '../src/shared/remoteWorkspace'
 import { execFileSync } from 'child_process'
@@ -10,6 +10,15 @@ import { join } from 'path'
 const remote = { host: 'test-host', session: 'Budget Q1' }
 const identity = '101:$2:123456'
 describe('attach-only transport', () => {
+  it.skipIf(process.platform !== 'win32')('starts Windows OpenSSH in a PTY without connecting to a host', async () => {
+    const pty = await import('node-pty')
+    const term = pty.spawn(sshExecutable, ['-V'], { cols: 80, rows: 24 })
+    let output = ''
+    term.onData(data => { output += data })
+    const exitCode = await new Promise<number>(resolve => term.onExit(event => resolve(event.exitCode)))
+    expect(exitCode).toBe(0)
+    expect(output).toContain('OpenSSH')
+  })
   it('recognizes a ServerSync launch ticket but saves no bootstrap code in its binding', () => {
     const token = 'abcdef09'.repeat(4)
     const script =

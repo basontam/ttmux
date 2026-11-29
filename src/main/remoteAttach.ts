@@ -1,7 +1,21 @@
 import { randomUUID } from 'crypto'
 import { execFile } from 'child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import type { IPty } from 'node-pty'
 import { binding, legacyLaunch, type RemoteBinding, type RemoteStatus } from '../shared/remoteWorkspace'
+
+function findSshExecutable(): string {
+  if (process.platform !== 'win32') return 'ssh'
+  const root = process.env.SystemRoot
+  if (root) {
+    const systemSsh = join(root, 'System32', 'OpenSSH', 'ssh.exe')
+    if (existsSync(systemSsh)) return systemSsh
+  }
+  // ConPTY requires the .exe suffix even when OpenSSH is on PATH.
+  return 'ssh.exe'
+}
+export const sshExecutable = findSshExecutable()
 
 export const quote = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'"
 export const sshArgs = (host: string, tty: boolean) => [
@@ -89,7 +103,7 @@ export type AttachDeps = {
 }
 export const probe: AttachDeps['probe'] = (args, signal) =>
   new Promise((resolve, reject) =>
-    execFile('ssh', args, { timeout: 14000, maxBuffer: 8192, windowsHide: true, signal }, (error, stdout) =>
+    execFile(sshExecutable, args, { timeout: 14000, maxBuffer: 8192, windowsHide: true, signal }, (error, stdout) =>
       error ? reject(error) : resolve(stdout),
     ),
   )
