@@ -10,6 +10,13 @@ export interface RemoteStatus {
   reason?: string
   identity?: string
 }
+export type FileDirectory = { key: string; connection: string; host: string; root?: string; error?: string; loginFallback?: boolean }
+
+export function projectPath(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('/') && value.length <= 2048 &&
+    value.split('/').some(p => p && p !== '.') && !value.split('/').includes('..') &&
+    !/[\x00-\x1f\x7f]/.test(value)
+}
 export function binding(value: unknown): RemoteBinding {
   const v = value as Partial<RemoteBinding> | null
   if (
@@ -22,12 +29,7 @@ export function binding(value: unknown): RemoteBinding {
     throw Error('请输入 SSH 主机别名和准确的 tmux 会话名')
   if (
     v.root &&
-    (typeof v.root !== 'string' ||
-      !v.root.startsWith('/') ||
-      !v.root.split('/').some((p) => p && p !== '.') ||
-      v.root.length > 2048 ||
-      /[\x00-\x1f]/.test(v.root) ||
-      v.root.split('/').includes('..'))
+    !projectPath(v.root)
   )
     throw Error('请输入 SSH 宿主机上的项目绝对路径（不能是根目录）')
   if (v.identity && !/^\d+:\$\d+:\d+$/.test(v.identity)) throw Error('无效的 tmux 身份')
@@ -52,7 +54,10 @@ export function legacyLaunch(command: unknown) {
   const token = /'serversync-client:([0-9a-f]{32})'/.exec(script)?.[1]
   if (!target || !token) return
   try {
-    return { remote: binding({ host: parts[1], session: target[1] }), token, script }
+    // ServerSync quotes its host-side directory as one POSIX argument in the create branch.
+    const dir = /; else mkdir -p ('(?:[^']|'\\'')*') && exec sh -c /.exec(script)?.[1]
+    const root = dir?.slice(1, -1).replaceAll("'\\''", "'")
+    return { remote: binding({ host: parts[1], session: target[1], root: projectPath(root) ? root : undefined }), token, script }
   } catch {
     return
   }

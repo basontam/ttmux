@@ -8,13 +8,26 @@ import { homedir } from 'os'
 import { Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import { promisify } from 'util'
-import { binding } from '../shared/remoteWorkspace'
-import { quote, sshArgs, type RemoteAttach } from './remoteAttach'
+import { quote, sshArgs } from './remoteAttach'
+import type { FileClient, FileOrigin } from './fileDiscovery'
 import helper from '../../resources/remote/workspace-read.py?raw'
 
 const exec = promisify(execFile)
 const MAX_PREVIEW = 8 * 1024 * 1024
-function args(client: RemoteAttach, op: string, path: string, extra: Record<string, unknown> = {}) {
+function helperArgs(target: FileOrigin, req: object) {
+  const encoded = Buffer.from(JSON.stringify(req)).toString('base64')
+  return ['-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'ClearAllForwardings=yes',
+    '-o', 'ForwardAgent=no', ...(target.options || []), ...sshArgs(target.host, false),
+    'python3 -I -B -c ' + quote(helper) + ' ' + quote(encoded)]
+}
+export async function discoverDirectory(target: FileOrigin, hint: string | undefined, signal: AbortSignal) {
+  const {stdout} = await exec('ssh', helperArgs(target, { op: 'directory', root: target.root,
+    session: target.session, identity: target.identity, hint, manual: target.manual }), {
+    windowsHide: true, timeout: 13000, maxBuffer: 8192, signal,
+  })
+  return JSON.parse(stdout)
+}
+function args(client: FileClient, op: string, path: string, extra: Record<string, unknown> = {}) {
   if (
     !client.target.root ||
     typeof path !== 'string' ||
@@ -22,11 +35,10 @@ function args(client: RemoteAttach, op: string, path: string, extra: Record<stri
     (path && path.split('/').some((p) => !p || p === '.' || p === '..' || /[\x00-\x1f]/.test(p)))
   )
     throw Error('项目路径无效')
-  const req = Buffer.from(JSON.stringify({ root: client.target.root, path, op, ...extra })).toString('base64')
-  return [...sshArgs(client.target.host, false), 'python3 -I -B -c ' + quote(helper) + ' ' + quote(req)]
+  return helperArgs(client.target, { root: client.target.root, path, op, ...extra })
 }
 async function json(
-  client: RemoteAttach,
+  client: FileClient,
   op: string,
   path: string,
   signal: AbortSignal,
@@ -49,7 +61,7 @@ async function json(
   return JSON.parse(stdout)
 }
 export function setupRemoteFiles(
-  clients: Map<number, RemoteAttach>,
+  clientFor: (id: number, key: string) => Promise<FileClient>,
   check: (e: Electron.IpcMainInvokeEvent) => void,
 ) {
   const running = new Map<string, AbortController>()
@@ -59,32 +71,24 @@ export function setupRemoteFiles(
   app.on('will-quit', () => {
     for (const c of running.values()) c.abort()
   })
-  function clientFor(id: number) {
-    const client = clients.get(id)
-    if (!client || client.status.phase !== 'connected') throw Error('尚未接回远端工作区')
-    return client
-  }
-  ipcMain.handle('remote:root', (_e, id: number, root: string) => {
-    check(_e)
-    const c = clientFor(id)
-    c.target.root = binding({ ...c.target, root }).root
-    return c.target.root
-  })
   ipcMain.handle('remote:cancel', (_e, request: string) => {
     check(_e)
     running.get(request)?.abort()
   })
-  ipcMain.handle('remote:files', async (e, id: number, req: string, op: string, path: string, offset = 0) => {
+  ipcMain.handle('remote:files', async (e, id: number, req: string, op: string, path: string, offset = 0, key: string) => {
     check(e)
     if (!/^[\w-]{1,80}$/.test(req) || running.has(req)) throw Error('无效请求')
-    const c = clientFor(id),
-      controller = new AbortController(),
+    const controller = new AbortController(),
       signal = controller.signal
     const abort = () => controller.abort()
-    c.lifetime.signal.addEventListener('abort', abort, { once: true })
     running.set(req, controller)
     let stage: string | undefined
+    let c: FileClient | undefined
     try {
+      c = await clientFor(id, key)
+      c.lifetime.signal.throwIfAborted()
+      signal.throwIfAborted()
+      c.lifetime.signal.addEventListener('abort', abort, { once: true })
       if (op === 'list') return await json(c, 'list', path, signal, { offset })
       if (op !== 'preview' && op !== 'download') throw Error('不支持的操作')
       const { size, version } = await json(c, 'stat', path, signal)
@@ -171,7 +175,7 @@ export function setupRemoteFiles(
       else await link(stage, dest) // exclusive publication; do not replace a file that appeared during download
       return dest
     } finally {
-      c.lifetime.signal.removeEventListener('abort', abort)
+      c?.lifetime.signal.removeEventListener('abort', abort)
       controller.abort()
       running.delete(req)
       if (stage) await rm(stage, { force: true }).catch(() => {})

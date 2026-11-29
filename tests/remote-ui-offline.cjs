@@ -45,12 +45,13 @@ async function run() {
               type: 'terminal',
               cwd: '',
               title: name,
-              remote: { host: 'fixture', session: name, root: '/' + name },
+              remote: name === 'Alpha' ? { host: 'fixture', session: name } : undefined,
             },
           ],
         })),
       }
       window.ttmux = {
+        socket: { onRequest: f => { window.fakeRequest = f; return noop }, respond: noop },
         session: { load: async () => data, save: asyncNoop },
         localTask: asyncNoop,
         config: { load: async () => ({}) },
@@ -73,6 +74,10 @@ async function run() {
         },
         fs: { readFile: async (s) => 'preview ' + s, gitBranch: asyncNoop },
         remote: {
+          directory: async (id) => id !== 1 && window.fixtureExited ? null : ({
+            connection:'ssh:' + id, key:'view:' + id, host:'fixture', root:id === 1 ? window.fixtureRoot || '/Alpha' : '/Bravo',
+          }),
+          bindingRoot: async (_id, target) => { window.fixtureRoot = target.root },
           prefer: asyncNoop,
           status: async () => ({ phase }),
           retry: async (id) => {
@@ -86,7 +91,8 @@ async function run() {
           },
           onProgress: () => noop,
           cancel: asyncNoop,
-          files: async (id, req, op, p) => {
+          files: async (id, key, req, op, p) => {
+            if (key !== 'view:' + id) throw Error('wrong file target')
             if (op === 'list')
               return { entries: [{ name: 'report.txt', kind: 'file', size: 10 }], more: false }
             if (op === 'preview') return '/fixture/' + id + '/report.txt'
@@ -98,15 +104,23 @@ async function run() {
     await page.goto('https://ttmux.test/')
     await page.getByRole('button', { name: '重新连接' }).first().click()
     await page.getByText('已连接', { exact: true }).first().waitFor()
-    await page.keyboard.press('Control+Shift+f')
     await page.getByRole('button', { name: 'report.txt', exact: true }).click()
     await page.getByText(/preview \/fixture\/\d+\/report.txt/).waitFor()
     await page.getByRole('button', { name: '‹ report.txt' }).click()
     await page.getByRole('button', { name: '下载 report.txt' }).click()
     await page.getByText('已下载：report.txt').waitFor()
+    await page.getByTitle('Close panel', {exact:true}).click()
+    await page.waitForTimeout(2800)
+    assert.equal(await page.getByText('fixture:/Alpha/').count(),0)
+    await page.evaluate(() => window.fakeRequest({id:1,action:'run_workspace',params:{
+      reuse:true,name:'Alpha',remote:{host:'fixture',session:'Alpha',root:'/existing-project'},
+    }}))
+    await page.getByText('fixture:/existing-project/').waitFor()
     await page.getByText('Bravo', { exact: true }).first().click()
     await page.getByText('fixture:/Bravo/').waitFor()
     assert.equal(await page.getByText('已下载：report.txt').count(), 0)
+    await page.evaluate(() => { window.fixtureExited = true })
+    await page.getByText('fixture:/Bravo/').waitFor({state:'detached'})
     assert.deepEqual(errors, [])
     console.log(
       'Offline renderer: reconnect, verified state, remote preview, download, workspace isolation OK',

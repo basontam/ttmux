@@ -1,14 +1,15 @@
 // 全局类型声明 — window.ttmux API（由 preload 脚本暴露）
 export {}
-import type { RemoteBinding, RemoteStatus } from '../shared/remoteWorkspace'
+import type { FileDirectory, RemoteBinding, RemoteStatus } from '../shared/remoteWorkspace'
 
 declare global {
   interface Window {
     ttmux: {
       remote: {
         prefer(id:number|null):Promise<void>
-        root(id:number,root:string):Promise<string>
-        files(id:number,req:string,op:'list'|'preview'|'download',path:string,offset?:number):Promise<any>
+        directory(id:number):Promise<FileDirectory|null>
+        bindingRoot(id:number,target:RemoteBinding):Promise<void>
+        files(id:number,key:string,req:string,op:'list'|'preview'|'download',path:string,offset?:number):Promise<any>
         cancel(req:string):Promise<void>
         onProgress(cb:(req:string,bytes:number,size:number)=>void):()=>void
         status(id:number): Promise<RemoteStatus | undefined>

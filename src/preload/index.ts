@@ -22,8 +22,9 @@ export type WindowApi = {
 contextBridge.exposeInMainWorld('ttmux', {
   remote: {
     prefer:(id:number|null)=>ipcRenderer.invoke('remote:prefer',id),
-    root: (id:number,root:string)=>ipcRenderer.invoke('remote:root',id,root),
-    files: (id:number,req:string,op:string,path:string,offset?:number)=>ipcRenderer.invoke('remote:files',id,req,op,path,offset),
+    directory: (id:number)=>ipcRenderer.invoke('remote:directory',id),
+    bindingRoot: (id:number,target:unknown)=>ipcRenderer.invoke('remote:bindingRoot',id,target),
+    files: (id:number,key:string,req:string,op:string,path:string,offset?:number)=>ipcRenderer.invoke('remote:files',id,req,op,path,offset,key),
     cancel: (req:string)=>ipcRenderer.invoke('remote:cancel',req),
     onProgress: (cb:(req:string,bytes:number,size:number)=>void)=>{
       const f=(_e:unknown,req:string,n:number,size:number)=>cb(req,n,size)

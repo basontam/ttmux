@@ -3,10 +3,32 @@ import base64
 import json
 import os
 import stat
+import subprocess
 import sys
 
 
 def perform(req):
+    if req["op"] == "directory":
+        path = req.get("root")
+        if not path and req.get("session"):
+            line = subprocess.check_output([
+                "tmux", "display-message", "-p", "-t", "=" + req["session"] + ":",
+                "#{pid}:#{session_id}:#{session_created} #{pane_current_path}",
+            ], timeout=4).decode().rstrip("\n")
+            identity, _, path = line.partition(" ")
+            if req.get("identity") and identity != req["identity"]:
+                raise ValueError("tmux identity changed")
+            if not path:
+                raise ValueError("tmux has no current directory")
+        fallback = False
+        if not path and req.get("manual"):
+            path = req.get("hint")
+            if not path or not os.path.isdir(path):
+                path, fallback = os.getcwd(), True
+        if not path or path == "/" or not os.path.isabs(path) or not os.path.isdir(path):
+            raise ValueError("workspace directory unavailable")
+        print(json.dumps({"root": path, "loginFallback": fallback}))
+        return
     root, path, op = req["root"], req["path"], req["op"]
     parts = path.split("/") if path else []
     if not root.startswith("/") or not any(p not in ("", ".") for p in root.split("/")) or any(

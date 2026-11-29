@@ -1,24 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { PaneInfo } from '../App'
+import type { FileDirectory } from '../../shared/remoteWorkspace'
 import SmartPreview from './SmartPreview'
 
 type Entry = { name: string; kind: 'dir' | 'file' | 'unsupported'; size: number }
 export default function RemoteFilesPane({
   pane,
-  onRoot,
+  target,
   previewMode,
   onPreview,
 }: {
   pane: PaneInfo
-  onRoot: (root: string) => void
+  target: FileDirectory
   previewMode: boolean
   onPreview: (open: boolean) => void
 }) {
-  const target = pane.remote!,
-    online = pane.remoteStatus?.phase === 'connected',
+  const online = !!target.root && (!pane.remote || pane.remoteStatus?.phase === 'connected'),
     api = window.ttmux.remote
-  const [root, setRoot] = useState(target.root || ''),
-    [edit, setEdit] = useState(!target.root)
   const [path, setPath] = useState(''),
     [offset, setOffset] = useState(0),
     [refresh, reload] = useState(0)
@@ -54,14 +52,14 @@ export default function RemoteFilesPane({
     [],
   )
   useEffect(() => {
-    if (!online || pane.ptyId == null || !target.root || edit) return
+    if (!online || pane.ptyId == null || !target.root) return
     const req = (list.current = crypto.randomUUID())
     setErr('')
     setLoading(true)
     setEntries([])
     setMore(false)
     void api
-      .files(pane.ptyId, req, 'list', path, offset)
+      .files(pane.ptyId, target.key, req, 'list', path, offset)
       .then((r) => {
         if (list.current === req) {
           setEntries(r.entries)
@@ -78,7 +76,7 @@ export default function RemoteFilesPane({
       list.current = ''
       void api.cancel(req)
     }
-  }, [pane.ptyId, target.root, online, path, offset, refresh, edit])
+  }, [pane.ptyId, target.key, target.root, online, path, offset, refresh])
   async function transfer(entry: Entry, mode: 'preview' | 'download') {
     if (pane.ptyId == null || !online || active.current) return
     const req = (active.current = crypto.randomUUID()),
@@ -87,7 +85,7 @@ export default function RemoteFilesPane({
     setTask(true)
     setProgress(mode === 'preview' ? '读取中' : '下载中')
     try {
-      const dest = await api.files(pane.ptyId, req, mode, name)
+      const dest = await api.files(pane.ptyId, target.key, req, mode, name)
       if (active.current !== req || !dest) return
       if (mode === 'preview') {
         setCache({ name, path: dest })
@@ -111,47 +109,12 @@ export default function RemoteFilesPane({
     <div className="flex flex-col h-full min-h-0 text-xs">
       <div className="px-3 py-2 border-b border-border-subtle flex items-center gap-2">
         <span className="truncate flex-1" title={target.host + ':' + (target.root || '')}>
-          {target.host}:{target.root || '未绑定目录'}/{path}
+          {target.host}:{target.root ? target.root + '/' + path : '正在定位远端目录'}
         </span>
-        <button
-          disabled={!online}
-          onClick={() => {
-            cancel()
-            setEdit(!edit)
-            onPreview(false)
-          }}
-        >
-          目录
-        </button>
+        {target.loginFallback && <span className="text-text-muted">登录目录</span>}
       </div>
-      {edit && (
-        <form
-          className="flex gap-1 p-2"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (pane.ptyId == null) return
-            try {
-              const next = await api.root(pane.ptyId, root.trim())
-              onRoot(next)
-              move('')
-              setCache(null)
-              setEdit(false)
-            } catch (e) {
-              setErr(String(e))
-            }
-          }}
-        >
-          <input
-            aria-label="SSH 宿主机项目绝对路径"
-            placeholder="SSH 宿主机项目绝对路径"
-            className="bg-term-bg p-1 flex-1 min-w-0"
-            value={root}
-            onChange={(e) => setRoot(e.target.value)}
-          />
-          <button disabled={!online || !root.trim()}>确认</button>
-        </form>
-      )}
-      {!online && (
+      {target.error && <div className="p-2 text-red-400" role="alert">{target.error}</div>}
+      {!online && !target.error && (
         <div className="p-2 text-text-muted" role="status">
           离线{cache || entries.length ? ' · 当前显示缓存' : ''}
         </div>
@@ -177,7 +140,7 @@ export default function RemoteFilesPane({
           </div>
         </div>
       ) : (
-        !edit && (
+        (
           <>
             <div className="flex gap-3 px-3 py-2">
               <button

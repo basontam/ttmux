@@ -10,7 +10,7 @@ import SettingsPanel from './components/SettingsPanel'
 import ClaudeUsageBar from './components/ClaudeUsageBar'
 import NewWorkspaceDialog from './components/NewWorkspaceDialog'
 import WorkspaceSwitcher from './components/WorkspaceSwitcher'
-import { binding, legacyLaunch, type RemoteBinding, type RemoteStatus } from '../shared/remoteWorkspace'
+import { binding, legacyLaunch, type FileDirectory, type RemoteBinding, type RemoteStatus } from '../shared/remoteWorkspace'
 import { useHotkeys } from './hooks/useHotkeys'
 import { applyExternalWorkspaceMetadata, assignMissingBufferKeys, restoreWorkspacePanes, serializeWorkspaceSession } from './utils/workspaceSession'
 import { applyLocalTasks, collectLocalTasks, type LocalTaskUpdate } from './utils/localTaskSession'
@@ -105,6 +105,7 @@ export default function App() {
   const unreadPanesRef = useRef(unreadPanes)
   useEffect(() => { unreadPanesRef.current = unreadPanes }, [unreadPanes])
   const [rightPaneType, setRightPaneType] = useState<RightPaneType>(null)
+  const [filesFocus, focusRemoteFiles] = useState(0)
   const [selectedFile, setSelectedFile] = useState<string>('')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [sessionLoaded, setSessionLoaded] = useState(false)
@@ -416,6 +417,28 @@ export default function App() {
 
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
   const activeRemote = panes.get(activeWorkspace?.activePaneId)
+  const filePty = activeRemote?.ptyId
+  const filePhase = activeRemote?.remoteStatus?.phase
+  const managedFiles = !!activeRemote?.remote
+  const [located, setLocated] = useState<{id:number; dir:FileDirectory} | null>(null)
+  const directory = located?.id === filePty ? located?.dir : undefined
+  useEffect(() => {
+    if (filePty == null || !window.ttmux?.remote?.directory || (managedFiles && filePhase !== 'connected')) return
+    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, shown = ''
+    async function check() {
+      try {
+        const dir = await window.ttmux.remote.directory(filePty!)
+        if (stopped) return
+        setLocated(prev => dir ? prev && prev.id === filePty && prev.dir.key === dir.key && prev.dir.root === dir.root && prev.dir.error === dir.error
+          ? prev : {id:filePty!,dir} : null)
+        if (dir && shown !== dir.connection) setRightPaneType('files')
+        shown = dir?.connection || ''
+      } catch { if (!stopped) setLocated(null) }
+      finally { if (!stopped) timer = setTimeout(check, 2500) }
+    }
+    void check()
+    return () => { stopped = true; clearTimeout(timer) }
+  }, [filePty, managedFiles, filePhase])
   const preferredRemoteId = activeRemote?.remote ? activeRemote.ptyId : null
   useEffect(()=>{ void window.ttmux?.remote?.prefer(preferredRemoteId ?? null) },[preferredRemoteId])
 
@@ -856,9 +879,18 @@ export default function App() {
                     (remote.claudeSessionId && remote.claudeSessionId!==current.remote.claudeSessionId)) {
                   reply({warning:'此工作区绑定不同的终端，未发送命令',delivered:false}); break
                 }
+                if (remote.root && current.remote.root !== remote.root) {
+                  if (current.ptyId!=null) await window.ttmux.remote.bindingRoot(current.ptyId,remote)
+                  setPanes(prev => {
+                    const p = prev.get(targetPane)
+                    return p?.remote ? new Map(prev).set(p.id,{...p,remote:{...p.remote,root:remote.root}}) : prev
+                  })
+                }
                 const status = current.ptyId!=null ? await window.ttmux.remote.status(current.ptyId) : undefined
                 if (current.ptyId!=null && status?.phase!=='connected') await window.ttmux.remote.retry(current.ptyId)
-                setWorkspaces(prev=>prev.map(w=>w.id===existing.id ? applyExternalWorkspaceMetadata(w,cwd,topic) : w))
+                setWorkspaces(prev=>prev.map(w=>w.id===existing.id ? {...applyExternalWorkspaceMetadata(w,cwd,topic),activePaneId:targetPane} : w))
+                setRightPaneType('files')
+                focusRemoteFiles(n=>n+1)
                 reply({workspaceId:`w-${existing.id}`,paneId:`p-${targetPane}`,created:false,attached:status?.phase==='connected',
                   ...(legacy ? {warning:'当前终端已连接远端或正在接回，请核验原连接'} : {})})
                 break
@@ -1125,12 +1157,10 @@ export default function App() {
 
         {/* Center Panel: Files / Diff / Preview */}
         <RightPanel
-          key={activeWorkspace.activePaneId}
+          key={activeWorkspace.activePaneId + ':' + (directory?.key || '')}
           pane={panes.get(activeWorkspace.activePaneId)}
-          onRoot={root=>setPanes(prev=>{
-            const p=prev.get(activeWorkspace.activePaneId)
-            return p?.remote ? new Map(prev).set(p.id,{...p,remote:{...p.remote,root}}) : prev
-          })}
+          directory={directory}
+          filesFocus={filesFocus}
           visible={rightPaneType !== null}
           type={rightPaneType}
           cwd={activeWorkspace.cwd || ''}

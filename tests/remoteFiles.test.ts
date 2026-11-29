@@ -14,7 +14,7 @@ vi.mock('electron', () => ({
   dialog: { showSaveDialog: electron.save },
   ipcMain: { handle: (n: string, f: Function) => electron.handlers.set(n, f) },
 }))
-import { setupRemoteFiles } from '../src/main/remoteFiles'
+import { discoverDirectory, setupRemoteFiles } from '../src/main/remoteFiles'
 
 // PATH contains a private SSH stub which executes ONLY the bundled read helper on this machine.
 describe.skipIf(process.platform === 'win32')('remote file transfer through isolated stdio', () => {
@@ -34,14 +34,27 @@ describe.skipIf(process.platform === 'win32')('remote file transfer through isol
     const checked = vi.fn(),
       event = { sender: { send: vi.fn(), isDestroyed: () => false } }
     const client = {
-      target: { root, host: 'fixture', session: 'sample' },
+      target: { key: 'fixture', root, host: 'fixture', session: 'sample' },
       status: { phase: 'connected' },
       lifetime: new AbortController(),
     }
-    setupRemoteFiles(new Map([[1, client as any]]), checked)
+    setupRemoteFiles(async (id, key) => {
+      if (client.status.phase !== 'connected' || id !== 1 || key !== 'fixture') throw Error('尚未接回')
+      return client
+    }, checked)
     const call = (op: string, path: string) =>
-      electron.handlers.get('remote:files')!(event, 1, 'sample', op, path)
+      electron.handlers.get('remote:files')!(event, 1, 'sample', op, path, 0, 'fixture')
     try {
+      const signal = new AbortController().signal
+      const ssh = {key:'manual', host:'fixture', manual:true}
+      expect(await discoverDirectory(client.target, undefined, signal)).toMatchObject({root})
+      expect(await discoverDirectory(ssh, root, signal)).toMatchObject({root, loginFallback:false})
+      expect(await discoverDirectory(ssh, undefined, signal)).toMatchObject({loginFallback:true})
+      await writeFile(join(bin,'tmux'), '#!/bin/sh\nprintf "%s %s\\n" \'15:$3:1234\' "$TTMUX_TEST_DIR"\n', {mode:0o700})
+      vi.stubEnv('TTMUX_TEST_DIR',root)
+      const managed = { key:'bound', host:'fixture', session:'demo', identity:'15:$3:1234' }
+      expect(await discoverDirectory(managed, undefined, signal)).toMatchObject({root})
+      await expect(discoverDirectory({...managed,identity:'16:$3:1234'}, undefined, signal)).rejects.toThrow()
       const payload = Buffer.from([0, 254, 13, 10, 65])
       await writeFile(join(root, "July's 预算.bin"), payload)
       await symlink(dir, join(root, 'outside'))

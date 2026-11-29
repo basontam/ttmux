@@ -6,7 +6,8 @@ import { homedir } from 'os'
 import { join } from 'path'
 import * as pty from 'node-pty'
 import { RemoteAttach, probe } from './remoteAttach'
-import { setupRemoteFiles } from './remoteFiles'
+import { discoverDirectory, setupRemoteFiles } from './remoteFiles'
+import { directoryReporter, FileDirectories, manualOrigin, type FileOrigin } from './fileDiscovery'
 import { binding, type RemoteBinding } from '../shared/remoteWorkspace'
 import { saveSession, loadSession, setupSessionBufferIPC } from './session'
 import { showToast } from './notify'
@@ -77,6 +78,23 @@ app.on('will-quit', () => {
 const ptyProcesses = new Map<number, pty.IPty>()
 let nextPtyId = 1
 const remotes = new Map<number, RemoteAttach>()
+const directories = new FileDirectories(discoverDirectory)
+const directoryHints = new Map<number, {key: string; path: string}>()
+function forgetDirectory(id: number) { directories.forget(id); directoryHints.delete(id) }
+async function fileOrigin(id: number): Promise<FileOrigin | undefined> {
+  const managed = remotes.get(id)
+  if (managed) return managed.status.phase === 'connected'
+    ? { ...managed.target, key: 'tmux:' + id + ':' + managed.target.identity } : undefined
+  const shell = ptyProcesses.get(id)
+  if (!shell || process.platform !== 'win32') return
+  const records = await readWindowsProcesses()
+  if (shell === ptyProcesses.get(id)) return manualOrigin(shell.pid, records)
+}
+async function locateDirectory(id: number) {
+  const origin = await fileOrigin(id), hint = directoryHints.get(id)
+  if (!origin || hint?.key !== origin.key) directoryHints.delete(id)
+  return directories.locate(id, origin, origin && hint?.key === origin.key ? hint.path : undefined)
+}
 function requireWorkspaceWindow(e:Electron.IpcMainInvokeEvent) {
   if (e.sender !== getMainWindowSafe()?.webContents || e.senderFrame !== e.sender.mainFrame) throw Error('非工作区窗口')
 }
@@ -91,6 +109,7 @@ function runProcessCommand(file: string, args: string[], timeout: number): Promi
   return new Promise(resolve => {
     execFile(file, args, {
       encoding: 'utf-8',
+      maxBuffer: 8 * 1024 * 1024,
       timeout,
       windowsHide: true,
     }, (error: any, stdout: string) => {
@@ -108,7 +127,7 @@ function readWindowsProcesses(): Promise<ProcessRecord[]> {
 
   windowsProcessSnapshotPromise = runProcessCommand('powershell', [
     '-NoProfile', '-NonInteractive', '-Command',
-    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ConvertTo-Json -Compress',
+    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ConvertTo-Json -Compress',
   ], 5000).then(output => {
     try {
       const parsed = JSON.parse(output.replace(/^\uFEFF/, '').trim())
@@ -219,6 +238,8 @@ function createWindow(): BrowserWindow {
     if (isMainFrame) logRendererFailure(`页面加载失败 code=${code} ${description} url=${url}`)
   })
   const releaseRemotes = () => {
+    directories.clear()
+    directoryHints.clear()
     for (const client of remotes.values()) client.close()
     remotes.clear()
   }
@@ -326,7 +347,10 @@ ipcMain.handle('pty:create', (event, options: { cols: number; rows: number; cwd?
     const client = new RemoteAttach(binding(options.remote), {
       spawn: (args,cols,rows) => pty.spawn('ssh',args,{ cols,rows,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'} }),
       probe,
-    }, data => send('pty:data',data), status => send('remote:status',status), options.cols,options.rows,options.ticket)
+    }, data => send('pty:data',data), status => {
+      if (status.phase !== 'connected') forgetDirectory(id)
+      send('remote:status',status)
+    }, options.cols,options.rows,options.ticket)
     remotes.set(id,client)
     client.request()
     return {id,pid:0}
@@ -348,13 +372,20 @@ ipcMain.handle('pty:create', (event, options: { cols: number; rows: number; cwd?
     ptyProcesses.set(id, proc)
     mlog('PTY', `#${id} spawned, PID: ${proc.pid}`)
 
+    const report = directoryReporter(path => {
+      void fileOrigin(id).then(origin => {
+        if (origin?.manual && ptyProcesses.get(id) === proc) directoryHints.set(id, {key: origin.key, path})
+      }).catch(() => {})
+    })
     proc.onData((data) => {
+      report(data)
       BrowserWindow.getAllWindows().forEach(win => {
         win.webContents.send('pty:data', id, data)
       })
     })
 
     proc.onExit(({ exitCode }) => {
+      forgetDirectory(id)
       mlog('PTY', `#${id} exited with code ${exitCode}`)
       BrowserWindow.getAllWindows().forEach(win => {
         win.webContents.send('pty:exit', id, exitCode)
@@ -382,6 +413,8 @@ ipcMain.handle('pty:resize', (_event, id: number, cols: number, rows: number) =>
 })
 
 ipcMain.handle('pty:kill', (_event, id: number) => {
+  requireWorkspaceWindow(_event)
+  forgetDirectory(id)
   if (remotes.has(id)) { requireWorkspaceWindow(_event); remotes.get(id)!.close(); remotes.delete(id); return }
   const proc = ptyProcesses.get(id)
   if (proc) {
@@ -441,7 +474,22 @@ ipcMain.handle('pty:isRemoteLaunched', async (_event, id: number) => {
 // ─── 文件系统 + 智能粘贴 ───
 
 setupFileSystemIPC()
-setupRemoteFiles(remotes,requireWorkspaceWindow)
+ipcMain.handle('remote:directory', (e,id:number) => { requireWorkspaceWindow(e); return locateDirectory(id) })
+ipcMain.handle('remote:bindingRoot', (e,id:number,value:RemoteBinding) => {
+  requireWorkspaceWindow(e)
+  const client = remotes.get(id), b = binding(value)
+  if (!client || !b.root || client.target.host !== b.host || client.target.session !== b.session ||
+      (b.claudeSessionId && b.claudeSessionId !== client.target.claudeSessionId)) throw Error('工作区绑定不匹配')
+  if (client.target.root !== b.root) {
+    forgetDirectory(id)
+    client.target.root = b.root
+  }
+})
+setupRemoteFiles(async (id,key) => {
+  const view = await locateDirectory(id)
+  if (!view || view.key !== key) throw Error('远端目录已切换或尚未接回')
+  return directories.client(id,key)
+},requireWorkspaceWindow)
 ipcMain.handle('remote:status', (e,id:number) => {requireWorkspaceWindow(e); return remotes.get(id)?.status})
 ipcMain.handle('remote:retry', (e,id:number) => {requireWorkspaceWindow(e); remotes.get(id)?.request(true)})
 ipcMain.handle('remote:prefer', (e,id:number|null) => {requireWorkspaceWindow(e); for (const [key,c] of remotes) c.preferred=key===id})
