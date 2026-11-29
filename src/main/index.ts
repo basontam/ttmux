@@ -88,7 +88,7 @@ function forgetDirectory(id: number) { directories.forget(id); directoryHints.de
 async function fileOrigin(id: number): Promise<FileOrigin | undefined> {
   const managed = remotes.get(id)
   if (managed) return managed.status.phase === 'connected'
-    ? { ...managed.target, key: 'tmux:' + id + ':' + managed.target.identity } : undefined
+    ? { ...managed.target, session: managed.connectedSession ?? managed.target.session, key: 'tmux:' + id + ':' + managed.target.identity } : undefined
   const shell = ptyProcesses.get(id)
   if (!shell || process.platform !== 'win32') return
   const records = await readWindowsProcesses()

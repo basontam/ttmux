@@ -908,13 +908,16 @@ export default function App() {
                       root:remote.root || p.remote.root, claudeSessionId:remote.claudeSessionId || p.remote.claudeSessionId}}) : prev
                   })
                 }
-                const status = current.ptyId!=null ? await window.ttmux.remote.status(current.ptyId) : undefined
-                if (current.ptyId!=null && status?.phase!=='connected') await window.ttmux.remote.retry(current.ptyId)
+                let status = current.ptyId!=null ? await window.ttmux.remote.status(current.ptyId) : undefined
+                if (current.ptyId!=null && status?.phase!=='connected') {
+                  await window.ttmux.remote.retry(current.ptyId)
+                  status = await window.ttmux.remote.status(current.ptyId)
+                }
                 setWorkspaces(prev=>prev.map(w=>w.id===existing.id ? {...applyExternalWorkspaceMetadata(w,cwd,topic),activePaneId:targetPane} : w))
                 setRightPaneType('files')
                 focusRemoteFiles(n=>n+1)
                 reply({workspaceId:`w-${existing.id}`,paneId:`p-${targetPane}`,created:false,attached:status?.phase==='connected',
-                  ...(legacy ? {warning:'当前终端已连接远端或正在接回，请核验原连接'} : {})})
+                  ...(legacy ? {warning:'当前终端已连接远端或正在接回，请核验原连接', clientToken:status?.clientToken} : {})})
                 break
               }
               const ptyId = readyPtysRef.current.get(targetPane) ?? current?.ptyId

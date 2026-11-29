@@ -9,6 +9,7 @@ export interface RemoteStatus {
   phase: 'connecting' | 'connected' | 'waiting' | 'paused'
   reason?: string
   identity?: string
+  clientToken?: string
 }
 export type FileDirectory = { key: string; connection: string; host: string; root?: string; error?: string; loginFallback?: boolean }
 

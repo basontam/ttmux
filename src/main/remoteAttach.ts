@@ -34,6 +34,32 @@ export const sshArgs = (host: string, tty: boolean) => [
   host,
 ]
 const fmt = '#{pid}:#{session_id}:#{session_created}'
+const listSessions = [
+  'export LC_ALL=C',
+  'sessions=$(tmux list-sessions -F ' + quote(fmt + ' #{session_name}') + ' 2>&1) && { printf "%s\\n" "$sessions"; exit 0; }',
+  'case "$sessions" in "no server running on "*|"error connecting to "*" (No such file or directory)") exit 0;; *) exit 1;; esac',
+].join('; ')
+
+export function resolveSession(target: RemoteBinding, listing: string): RemoteBinding | undefined {
+  const suffix = target.claudeSessionId && '--' + target.claudeSessionId.toLowerCase()
+  const matches: RemoteBinding[] = []
+  for (const row of listing.split(/\r?\n/)) {
+    if (!row) continue
+    const match = /^(\d+:\$\d+:\d+) (.+)$/.exec(row)
+    if (!match) throw Error('远端 tmux 会话列表格式异常')
+    const [, identity, session] = match
+    if (session === target.session || (suffix && session.toLowerCase().endsWith(suffix))) {
+      matches.push({ ...target, session, identity })
+    }
+  }
+  if (target.identity) {
+    const pinned = matches.find(row => row.identity === target.identity)
+    if (!pinned && matches.length) throw Error('原 tmux 已更换，请重新选择会话')
+    return pinned
+  }
+  if (matches.length > 1) throw Error('多个 tmux 匹配所选 Claude 会话，请明确选择')
+  return matches[0]
+}
 export function attachScript(b: RemoteBinding, token: string) {
   return [
     'tmux has-session -t ' + quote('=' + b.session) + ' 2>/dev/null || exit 44',
@@ -103,7 +129,7 @@ export type AttachDeps = {
 }
 export const probe: AttachDeps['probe'] = (args, signal) =>
   new Promise((resolve, reject) =>
-    execFile(sshExecutable, args, { timeout: 14000, maxBuffer: 8192, windowsHide: true, signal }, (error, stdout) =>
+    execFile(sshExecutable, args, { timeout: 14000, maxBuffer: 256 * 1024, windowsHide: true, signal }, (error, stdout) =>
       error ? reject(error) : resolve(stdout),
     ),
   )
@@ -134,6 +160,9 @@ export class RemoteAttach {
   private stopped = false
   private retries = 0
   private first?: ReturnType<typeof legacyLaunch>
+  private resolving = false
+  private clientToken?: string
+  connectedSession?: string
   constructor(
     readonly target: RemoteBinding,
     private deps: AttachDeps,
@@ -153,22 +182,24 @@ export class RemoteAttach {
     }
   }
   private state(phase: RemoteStatus['phase'], reason?: string) {
-    this.status = { phase, reason, identity: this.target.identity }
+    this.status = { phase, reason, identity: this.target.identity, clientToken: this.clientToken }
     this.update(this.status)
   }
   request(priority = false) {
-    if (this.stopped || this.proc) return
+    if (this.stopped || this.proc || this.resolving) return
     clearTimeout(this.timer)
     if (this.job) {
       this.job.priority ||= priority
       return
     }
+    const token = this.first?.token ?? randomUUID().replace(/-/g, '')
+    this.clientToken = token
     this.state('connecting')
     this.job = {
       priority: priority || this.preferred,
       run: async () => {
         this.job = undefined
-        if (!this.stopped) await this.connect()
+        if (!this.stopped) await this.connect(token)
       },
     }
     queue.push(this.job)
@@ -195,14 +226,38 @@ export class RemoteAttach {
     this.state('waiting', '网络断开')
     this.timer = setTimeout(() => this.request(), Math.min(60000, 1500 * 2 ** Math.min(6, this.retries++)))
   }
-  private async connect() {
+  private async connect(token: string) {
     const first = this.first
     this.first = undefined
-    const token = first?.token ?? randomUUID().replace(/-/g, '')
+    let selected = this.target
+    let script = first?.script
+    if (this.target.claudeSessionId) {
+      this.resolving = true
+      try {
+        const listing = await this.deps.probe([...sshArgs(this.target.host, false), listSessions], this.lifetime.signal)
+        if (this.stopped) return
+        const existing = resolveSession(this.target, listing)
+        if (existing) {
+          selected = existing
+          script = undefined // Attach to the live session, including on an explicit ServerSync launch.
+        } else if (!first || this.target.identity) {
+          this.state('paused', '未找到所选 Claude 会话对应的远端 tmux')
+          return
+        }
+      } catch (e) {
+        if (this.stopped) return
+        const err = e as Error & { code?: number | string; killed?: boolean }
+        if (err.code === 255 || err.killed) this.lost(255, err.message)
+        else this.state('paused', err.code != null ? '无法读取远端 tmux 会话列表' : err.message)
+        return
+      } finally {
+        this.resolving = false
+      }
+    }
     let proc: ReturnType<AttachDeps['spawn']>
     try {
       proc = this.deps.spawn(
-        [...sshArgs(this.target.host, true), first?.script ?? attachScript(this.target, token)],
+        [...sshArgs(this.target.host, true), script ?? attachScript(selected, token)],
         this.cols,
         this.rows,
       )
@@ -229,11 +284,11 @@ export class RemoteAttach {
     try {
       identity = verifyProof(
         await this.deps.probe(
-          [...sshArgs(this.target.host, false), proofScript(this.target, token)],
+          [...sshArgs(this.target.host, false), proofScript(selected, token)],
           check.signal,
         ),
         token,
-        this.target.identity,
+        selected.identity,
       )
     } catch (e) {
       const err = e as { code?: number | string; killed?: boolean }
@@ -243,6 +298,7 @@ export class RemoteAttach {
     if (identity) {
       diagnostic = ''
       this.target.identity = identity
+      this.connectedSession = selected.session
       this.retries = 0
       this.state('connected')
       return

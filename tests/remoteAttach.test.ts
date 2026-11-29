@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { attachScript, proofScript, verifyProof, RemoteAttach, sshExecutable } from '../src/main/remoteAttach'
+import { attachScript, proofScript, verifyProof, resolveSession, issueLaunchTicket, RemoteAttach, sshExecutable } from '../src/main/remoteAttach'
 import { binding } from '../src/shared/remoteWorkspace'
 import { legacyLaunch } from '../src/shared/remoteWorkspace'
 import { execFileSync } from 'child_process'
@@ -10,6 +10,16 @@ import { join } from 'path'
 const remote = { host: 'test-host', session: 'Budget Q1' }
 const identity = '101:$2:123456'
 describe('attach-only transport', () => {
+  it('reconnects a generated binding only to a unique live tmux with the full Claude UUID', () => {
+    const id = '01234567-89ab-4cde-8fab-0123456789ab'
+    const target = {host:'fixture',session:'serversync-generated',claudeSessionId:id}
+    const name = 'Project A--' + id
+    const listing = '101:$0:99 Project A\n' + identity + ' ' + name
+    expect(resolveSession(target, listing)).toMatchObject({session:name, identity})
+    expect(resolveSession(target, '101:$0:99 Project A--' + id + '-old')).toBeUndefined()
+    expect(() => resolveSession(target, listing + '\n101:$3:77 Other--' + id)).toThrow(/多个/)
+    expect(() => resolveSession({...target,identity:'101:$3:77'}, listing)).toThrow(/已更换/)
+  })
   it.skipIf(process.platform !== 'win32')('starts Windows OpenSSH in a PTY without connecting to a host', async () => {
     const pty = await import('node-pty')
     const term = pty.spawn(sshExecutable, ['-V'], { cols: 80, rows: 24 })
@@ -18,6 +28,27 @@ describe('attach-only transport', () => {
     const exitCode = await new Promise<number>(resolve => term.onExit(event => resolve(event.exitCode)))
     expect(exitCode).toBe(0)
     expect(output).toContain('OpenSSH')
+  })
+  it('uses the existing UUID session even on the first ServerSync launch request', async () => {
+    const id = '01234567-89ab-4cde-8fab-0123456789ab'
+    const token = '0123456789abcdef'.repeat(2)
+    const target = { host: 'fixture', session: 'serversync-generated', claudeSessionId: id }
+    const actual = 'Project A--' + id
+    const script = `if tmux has-session -t '=serversync-generated' 2>/dev/null; then echo 'serversync-client:${token}'; else tmux new-session; fi`
+    const ticket = issueLaunchTicket("ssh -t 'fixture' '" + script.replaceAll("'", "''") + "'")
+    expect(ticket).toBeDefined()
+    const spawn = vi.fn(() => ({ onData: vi.fn(), onExit: vi.fn(), kill: vi.fn() }) as any)
+    const probe = vi.fn().mockResolvedValueOnce(identity + ' ' + actual).mockResolvedValueOnce(token + ' ' + identity)
+    const client = new RemoteAttach(target, { spawn, probe }, () => {}, () => {}, 80, 24, ticket)
+    try {
+      client.request()
+      await vi.waitFor(() => expect(client.status.phase).toBe('connected'))
+      expect(spawn).toHaveBeenCalledWith(expect.arrayContaining([attachScript({ ...target, session: actual, identity }, token)]), 80, 24)
+      expect(client.connectedSession).toBe(actual)
+      expect(client.target.session).toBe(target.session)
+    } finally {
+      client.close()
+    }
   })
   it('recognizes a ServerSync launch ticket but saves no bootstrap code in its binding', () => {
     const token = 'abcdef09'.repeat(4)
