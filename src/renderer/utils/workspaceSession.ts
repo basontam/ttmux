@@ -6,7 +6,7 @@ export function leafPaneIds(node: SplitNode): number[] {
   return node.type === 'leaf' ? [node.paneId] : [...leafPaneIds(node.first), ...leafPaneIds(node.second)]
 }
 
-export function serializeWorkspaceSession(workspaces: Workspace[], panes: Map<number, PaneInfo>, activeId: number): SessionData {
+export function serializeWorkspaceSession(workspaces: Workspace[], panes: Map<number, PaneInfo>, activeId: number | null): SessionData {
   return {
     version: 2,
     workspaces: workspaces.map(ws => ({

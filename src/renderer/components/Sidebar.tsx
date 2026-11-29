@@ -17,7 +17,7 @@ function formatRelativeTime(ts: number): string {
 interface Props {
   panes: Map<number,PaneInfo>
   workspaces: Workspace[]
-  activeId: number
+  activeId: number | null
   onSelect: (id: number) => void
   onReconnect: (workspaceId: number, paneId: number) => void
   onAdd: () => void

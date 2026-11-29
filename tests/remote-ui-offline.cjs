@@ -54,15 +54,21 @@ async function run() {
           ],
         })),
       }
+      window.closedClients = []
+      window.createdClients = []
       window.ttmux = {
         socket: { onRequest: f => { window.fakeRequest = f; return noop }, respond: noop },
-        session: { load: async () => data, save: asyncNoop },
+        session: {
+          load: async () => JSON.parse(localStorage.getItem('layout')) ?? data,
+          save: async layout => localStorage.setItem('layout', JSON.stringify(layout)),
+        },
         localTask: asyncNoop,
         config: { load: async () => ({}) },
         pty: {
           create: async ({remote,ticket}) => {
             if (remote && !window.failedOnce) { window.failedOnce = true; throw Error('fixture terminal unavailable') }
             const id = ++seq
+            window.createdClients.push(id)
             if (remote) { window.remoteId = id; if (ticket) throw Error('unexpected bootstrap ticket') }
             return {id, pid:0}
           },
@@ -72,7 +78,7 @@ async function run() {
           write: () => {
             throw Error('unexpected terminal input')
           },
-          kill: asyncNoop,
+          kill: async id => { window.closedClients.push(id) },
         },
         claude: {
           setActivePane: asyncNoop,
@@ -140,9 +146,33 @@ async function run() {
     assert.equal(await page.getByText('已下载：report.txt').count(), 0)
     await page.evaluate(() => { window.fixtureExited = true })
     await page.getByText('fixture:/Bravo/').waitFor({state:'detached'})
+    const closeCard = name => page.getByText(name, {exact:true}).first()
+      .locator('xpath=ancestor::div[.//button[@title="Close"]][1]').getByTitle('Close', {exact:true}).click()
+    await closeCard('Bravo')
+    await closeCard('Alpha')
+    const emptyLayout = () => {
+      const layout = JSON.parse(localStorage.getItem('layout'))
+      return layout?.activeWorkspaceIndex === -1 && layout.workspaces.length === 0
+    }
+    await page.waitForFunction(emptyLayout)
+    assert.equal(await page.locator('.xterm').count(), 0)
+    assert.equal(await page.evaluate(() => window.closedClients.filter(id => id === window.remoteId).length), 1)
+    await page.reload()
+    const newWorkspace = page.getByRole('button', {name: /New Workspace/})
+    await newWorkspace.waitFor()
+    assert.deepEqual(await page.evaluate(() => window.createdClients), [])
+    assert.equal(await page.locator('.xterm').count(), 0)
+    await newWorkspace.click()
+    await page.getByPlaceholder('Workspace 1').fill('Fresh')
+    await page.getByPlaceholder('Workspace 1').press('Enter')
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('layout')).workspaces[0]?.name === 'Fresh')
+    await closeCard('Fresh')
+    await page.waitForFunction(emptyLayout)
+    await page.evaluate(() => window.fakeRequest({id:2,action:'new_workspace',params:{name:'External'}}))
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('layout')).workspaces[0]?.name === 'External')
     assert.deepEqual(errors, [])
     console.log(
-      'Offline renderer: reconnect, verified state, remote preview, download, workspace isolation OK',
+      'Offline renderer: reconnect, remote files, close last workspace, persist empty layout and reopen OK',
     )
   } finally {
     await browser.close()

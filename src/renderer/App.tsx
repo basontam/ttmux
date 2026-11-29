@@ -90,7 +90,9 @@ export const useTheme = () => useContext(ThemeContext)
 
 export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([initialWs])
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState(initialWs.id)
+  const [selectedWorkspaceId, setActiveWorkspaceId] = useState(initialWs.id)
+  const activeWorkspace = workspaces.find(ws => ws.id === selectedWorkspaceId) ?? workspaces.at(-1)
+  const activeWorkspaceId = activeWorkspace?.id ?? null
   const [sidebarVisible, setSidebarVisible] = useState(true)
   const [notifications, setNotifications] = useState<Notification[]>([])
   // V6-4：供 Ctrl+K 在闭包外读取最新通知列表
@@ -155,7 +157,7 @@ export default function App() {
       return
     }
     window.ttmux.session.load().then(async (data: any) => {
-      if (!data || !data.workspaces || data.workspaces.length === 0) {
+      if (!Array.isArray(data?.workspaces)) {
         setSessionLoaded(true)
         return
       }
@@ -170,11 +172,10 @@ export default function App() {
           if (pane.startupCommand) pendingRestoresRef.current.set(pane.id, pane.startupCommand)
         }
       }
-      if (restoredWs.length > 0) {
-        setWorkspaces(restoredWs)
-        setActiveWorkspaceId(restoredWs[data.activeWorkspaceIndex || 0]?.id || restoredWs[0].id)
-        setPanes(restoredPanes)
-      }
+      setWorkspaces(restoredWs)
+      const selected = restoredWs[data.activeWorkspaceIndex] ?? restoredWs[0]
+      if (selected) setActiveWorkspaceId(selected.id)
+      setPanes(restoredPanes)
       setSessionLoaded(true)
     }).catch(() => { setSessionLoaded(true) })
   }, [])
@@ -406,6 +407,7 @@ export default function App() {
 
   // 确保切换到的 workspace 立即加入已初始化集合
   useEffect(() => {
+    if (activeWorkspaceId == null) return
     setInitializedWsIds(prev => {
       if (prev.has(activeWorkspaceId)) return prev
       return new Set(prev).add(activeWorkspaceId)
@@ -426,8 +428,7 @@ export default function App() {
     }
   }, [sessionLoaded, workspaces, activeWorkspaceId, panes])
 
-  const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
-  const activeRemote = panes.get(activeWorkspace?.activePaneId)
+  const activeRemote = activeWorkspace && panes.get(activeWorkspace.activePaneId)
   const filePty = activeRemote?.ptyId
   const filePhase = activeRemote?.remoteStatus?.phase
   const managedFiles = !!activeRemote?.remote
@@ -464,46 +465,51 @@ export default function App() {
     try { window.ttmux.claude.setActivePane(id).catch(() => {}) } catch {}
   }, [activeWorkspace?.activePaneId])
 
-  if (!activeWorkspace) return <div className="h-full bg-term-bg" />
-
   // ─── 工作区 ───
   const addWorkspace = useCallback(() => {
     setShowNewWsDialog(true)
   }, [])
 
-  const confirmNewWorkspace = useCallback((customName?: string, remote?:RemoteBinding) => {
+  const confirmNewWorkspace = useCallback((customName?: string, remote?: RemoteBinding, cwd = '', startupCommand?: string) => {
     setShowNewWsDialog(false)
     const name = customName?.trim() || `Workspace ${workspaces.length + 1}`
     const ws = createWorkspace(name)
+    ws.cwd = cwd
     const pane: PaneInfo = {
-      id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal',
+      id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd, type: 'terminal',
       bufferKey: makeBufferKey(ws.uuid, 0), remote,
     }
+    if (startupCommand) pendingRestoresRef.current.set(pane.id, startupCommand)
     setPanes(prev => new Map(prev).set(pane.id, pane))
     setWorkspaces(prev => [...prev, ws])
     setActiveWorkspaceId(ws.id)
   }, [workspaces])
 
   const closeWorkspace = useCallback((id: number) => {
-    const ws = workspacesRef.current.find(w=>w.id===id)
-    if (ws && workspacesRef.current.length>1) {
-      for (const paneId of collectLeafPaneIds(ws.splits)) {
-        const p=panesRef.current.get(paneId)
-        if (p?.remote && p.ptyId!=null) void window.ttmux.pty.kill(p.ptyId)
-      }
+    const workspace = workspacesRef.current.find(ws => ws.id === id)
+    if (!workspace) return
+    const paneIds = collectLeafPaneIds(workspace.splits)
+    for (const paneId of paneIds) {
+      const ptyId = readyPtysRef.current.get(paneId) ?? panesRef.current.get(paneId)?.ptyId
+      readyPtysRef.current.delete(paneId)
+      pendingRestoresRef.current.delete(paneId)
+      // For a remote pane this closes the local SSH client attached to tmux.
+      if (ptyId != null) void window.ttmux.pty.kill(ptyId)
+      void window.ttmux.claude.unbind(paneId)
     }
-    setWorkspaces(prev => {
-      const filtered = prev.filter(w => w.id !== id)
-      if (filtered.length === 0) return prev
-      if (id === activeWorkspaceId) {
-        setActiveWorkspaceId(filtered[filtered.length - 1].id)
-      }
-      return filtered
+    setWorkspaces(prev => prev.filter(ws => ws.id !== id))
+    setPanes(prev => {
+      const next = new Map(prev)
+      for (const paneId of paneIds) next.delete(paneId)
+      return next
     })
-  }, [activeWorkspaceId])
+    setNotifications(prev => prev.filter(n => n.workspaceId !== id))
+    setUnreadPanes(prev => new Set([...prev].filter(paneId => !paneIds.includes(paneId))))
+  }, [])
 
   // ─── 分屏 ───
   const splitPane = useCallback((direction: 'horizontal' | 'vertical') => {
+    if (activeWorkspaceId == null) return
     const paneId = nextPaneId++
     const newPane: PaneInfo = { id: paneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal' }
     setPanes(prev => new Map(prev).set(paneId, newPane))
@@ -675,7 +681,7 @@ export default function App() {
     'ctrl+shift+e': () => splitPane('vertical'),
     'ctrl+shift+b': () => setSidebarVisible(v => !v),
     'ctrl+shift+i': () => setNotifPanelOpen(v => !v),
-    'ctrl+shift+w': () => closeWorkspace(activeWorkspaceId),
+    'ctrl+shift+w': () => { if (activeWorkspaceId != null) closeWorkspace(activeWorkspaceId) },
     'ctrl+shift+f': () => toggleRightPane('files'),
     'ctrl+shift+g': () => toggleRightPane('git'),
     'ctrl+shift+v': () => toggleRightPane('vault'),
@@ -719,7 +725,7 @@ export default function App() {
     const currentCwd = activeWorkspace?.cwd || ''
     const isSameFolder = currentCwd && folder.replace(/[\\/]+$/, '').toLowerCase() === currentCwd.replace(/[\\/]+$/, '').toLowerCase()
     // 如果当前 workspace 没有 cwd（空白状态），直接复用当前 workspace
-    const reuseCurrentWs = !panesRef.current.get(activeWorkspace.activePaneId)?.remote && (!currentCwd || isSameFolder)
+    const reuseCurrentWs = activeWorkspace && !panesRef.current.get(activeWorkspace.activePaneId)?.remote && (!currentCwd || isSameFolder)
 
     if (reuseCurrentWs) {
       // 复用当前 workspace：销毁重建 PTY，干净地执行恢复
@@ -1031,6 +1037,10 @@ export default function App() {
           }
 
           case 'split': {
+            if (activeWorkspaceIdRef.current == null) {
+              reply({ error: { code: -32003, message: 'no active workspace' } })
+              break
+            }
             const dir = params?.direction === 'vertical' ? 'vertical' : 'horizontal'
             splitPane(dir)
             reply({ ok: true })
@@ -1044,7 +1054,11 @@ export default function App() {
               break
             }
             const ws = workspacesRef.current.find(w => w.id === activeWorkspaceIdRef.current)
-            if (ws) openBrowserPane(ws.activePaneId, url)
+            if (!ws) {
+              reply({ error: { code: -32003, message: 'no active workspace' } })
+              break
+            }
+            openBrowserPane(ws.activePaneId, url)
             reply({ ok: true })
             break
           }
@@ -1057,7 +1071,11 @@ export default function App() {
               ? parseInt(String(params.paneId).replace(/^p-/, ''), 10)
               : ws?.activePaneId
             const table = (window as any).__ttmuxBuffers as Map<number, () => string> | undefined
-            const getter = paneId != null ? table?.get(paneId) : undefined
+            if (paneId == null) {
+              reply({ error: { code: -32003, message: 'no active workspace' } })
+              break
+            }
+            const getter = table?.get(paneId)
             reply({ paneId: `p-${paneId}`, content: getter ? getter() : '' })
             break
           }
@@ -1080,6 +1098,12 @@ export default function App() {
     const offs: Array<() => void> = []
     offs.push(menu.on('menu:new-workspace', () => addWorkspace()))
     offs.push(menu.on('menu:open-folder', (folder: string) => {
+      if (activeWorkspaceId == null) {
+        confirmNewWorkspace(folder.split(/[\\/]/).pop(), undefined, folder)
+        setRightPaneType('files')
+        void window.ttmux.recent?.add(folder)
+        return
+      }
       // 切换当前工作区 cwd + cd + 打开文件树
       const wsId = activeWorkspaceId
       setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
@@ -1097,6 +1121,11 @@ export default function App() {
     }))
     // Open Recent：销毁重建 PTY + cd 到目录 + 运行默认 agent -c 自动恢复对话
     offs.push(menu.on('menu:open-recent', (folder: string) => {
+      if (activeWorkspaceId == null) {
+        confirmNewWorkspace(folder.split(/[\\/]/).pop(), undefined, folder, `${defaultAgent} -c`)
+        setRightPaneType('files')
+        return
+      }
       const wsId = activeWorkspaceId
       setWorkspaces(prev => prev.map(ws => ws.id === wsId ? { ...ws, cwd: folder, name: folder.split(/[\\/]/).pop() || ws.name } : ws))
       setRightPaneType('files')
@@ -1117,8 +1146,9 @@ export default function App() {
     offs.push(menu.on('menu:toggle-diff', () => toggleRightPane('git')))
     offs.push(menu.on('menu:toggle-vault', () => toggleRightPane('vault')))
     return () => { offs.forEach(fn => { try { fn() } catch {} }) }
-  }, [activeWorkspaceId, addWorkspace, splitPane, workspaces, panes, defaultAgent])
+  }, [activeWorkspaceId, addWorkspace, confirmNewWorkspace, splitPane, workspaces, panes, defaultAgent])
 
+  if (!sessionLoaded) return <div className="h-full bg-term-bg" />
   return (
     <ThemeContext.Provider value={{ theme: currentTheme, setTheme: handleSetTheme }}>
     <div className="h-full flex flex-col bg-term-bg text-text-primary">
@@ -1194,7 +1224,7 @@ export default function App() {
         )}
 
         {/* Center Panel: Files / Diff / Preview */}
-        <RightPanel
+        {activeWorkspace && <RightPanel
           key={activeWorkspace.activePaneId + ':' + (directory?.key || '')}
           pane={panes.get(activeWorkspace.activePaneId)}
           directory={directory}
@@ -1236,10 +1266,10 @@ export default function App() {
               window.ttmux?.pty?.write(pane.ptyId, resolved)
             }
           }}
-        />
+        />}
 
         <div className="flex-1 h-full overflow-hidden relative">
-          {(sessionLoaded ? workspaces : []).map(ws => {
+          {workspaces.map(ws => {
             const isActive = ws.id === activeWorkspaceId
             const isReady = isActive || initializedWsIds.has(ws.id)
             return (
@@ -1310,11 +1340,11 @@ export default function App() {
       </div>
 
       {/* Claude 用量状态栏 */}
-      <ClaudeUsageBar
+      {activeWorkspace && <ClaudeUsageBar
         paneId={activeWorkspace.activePaneId}
         ptyId={panes.get(activeWorkspace.activePaneId)?.ptyId ?? null}
         cwd={panes.get(activeWorkspace.activePaneId)?.cwd || activeWorkspace.cwd || ''}
-      />
+      />}
 
       {/* 命令面板 */}
       {paletteOpen && (

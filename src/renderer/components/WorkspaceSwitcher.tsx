@@ -3,7 +3,7 @@ import type { Workspace } from '../App'
 
 interface Props {
   workspaces: Workspace[]
-  activeId: number
+  activeId: number | null
   onSelect: (id: number) => void
   onClose: () => void
 }
