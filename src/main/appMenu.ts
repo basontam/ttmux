@@ -246,7 +246,7 @@ export function buildAppMenu() {
                   type: 'info',
                   title: 'Documentation',
                   message: '未找到本地文档',
-                  detail: '文档位于项目源码目录的 README.md / DEVELOPMENT.md。',
+                  detail: '请查看项目源码根目录中的 README.md。',
                   buttons: ['OK'],
                 })
               }

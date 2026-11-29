@@ -15,6 +15,10 @@ $null
 .vscode/
 .idea/
 
+# Local assistant instructions (not part of the application)
+/AGENTS.md
+/CLAUDE.md
+
 # Logs
 *.log
 dev_log.txt

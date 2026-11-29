@@ -58,6 +58,7 @@ node pack.cjs
 |--------|------|
 | `/node_modules` | 生产依赖（node-pty、ssh2、xlsx 等）运行时必需。由 `prune: true` 自动移除 devDependencies |
 | `/dist` | electron-vite 编译产物，是实际运行的代码 |
+| `/README.md` | 应用帮助菜单打开的本地使用说明 |
 | `/resources` | 应用图标（icon.ico、tray png） |
 | `/package.json` | Electron 入口点声明和依赖清单 |
 
@@ -136,7 +137,7 @@ Source: "D:\ttmux-test\ttmux-win32-x64\*"
 node -e "const a=require('@electron/asar');const l=a.listPackage('D:\\ttmux-test\\ttmux-win32-x64\\resources\\app.asar');console.log(l.filter(f=>!f.includes('node_modules')).join('\n'))"
 ```
 
-正常情况下非 node_modules 的文件应只有：`dist/`、`resources/`、`package.json`。
+检查 `dist/`、`resources/`、`package.json` 和帮助菜单所需的 `README.md` 是否都在其中。
 
 如果看到 `src/`、`target/`、`release/`、`.git/` 等，说明 `pack.cjs` 的 ignore 规则需要补充。
 

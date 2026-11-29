@@ -101,7 +101,7 @@
 ## 环境要求
 
 - **操作系统**：Windows 10 / 11（x64）
-- **Node.js**：>= 18
+- **从源码构建所需的 Node.js**：>= 22.12.0
 - **构建工具**：Inno Setup 6（仅打包 installer 时需要）
 
 ## 安装
@@ -121,7 +121,7 @@
 
 ```bash
 # 克隆项目
-git clone <repo-url>
+git clone https://github.com/basontam/ttmux.git
 cd ttmux
 
 # 安装依赖
@@ -139,6 +139,8 @@ node pack.cjs
 # 打包为 Setup 安装程序（需要 Inno Setup 6）
 # 参见 RELEASE.md 了解完整发版流程
 ```
+
+测试、解压版和安装包的构建命令见[构建指南](https://github.com/basontam/ttmux/blob/feat/remote-usage-relay/BUILD.md)。
 
 ---
 

@@ -1,77 +1,33 @@
-# ttmux 打包指南
+# ttmux 构建指南
 
-## 快速打包（测试版）
+在 Windows x64 的仓库根目录运行以下命令。
 
-一键打包到 `D:\ttmux-test\ttmux-win32-x64\ttmux.exe`：
-
-```batch
-build_exe.bat
-```
-
-或手动执行：
+## 开发与测试
 
 ```powershell
-cd "."
-npx electron-packager . ttmux --platform=win32 --arch=x64 --out=D:\ttmux-test --overwrite --asar --ignore="^/(src|target|release|\.git|\.codebuddy|\.vscode|dev_log|pkg_log|package_log|\$null|_check_sizes|DEVELOPMENT|tailwind\.config|postcss\.config|tsconfig|electron\.vite\.config|update-server)"
-```
-
-## 流程说明
-
-### 1. 构建（编译 TS/TSX → JS）
-
-```powershell
-npm run build
-```
-
-输出到 `dist/` 目录：
-- `dist/main/index.js` — 主进程
-- `dist/preload/index.mjs` — 预加载脚本
-- `dist/renderer/` — 渲染进程（HTML/CSS/JS）
-
-### 2. 打包（生成可执行文件）
-
-使用 `electron-packager`：
-
-```powershell
-npx electron-packager . ttmux --platform=win32 --arch=x64 --out=D:\ttmux-test --overwrite --asar --ignore="^/(src|target|release|\.git|\.codebuddy|\.vscode|dev_log|pkg_log|package_log|\$null|_check_sizes|DEVELOPMENT|tailwind\.config|postcss\.config|tsconfig|electron\.vite\.config|update-server)"
-```
-
-参数说明：
-| 参数 | 作用 |
-|------|------|
-| `--platform=win32` | 目标平台 Windows |
-| `--arch=x64` | 64 位架构 |
-| `--out=D:\ttmux-test` | 输出目录 |
-| `--overwrite` | 覆盖已有打包结果 |
-| `--asar` | 将 app 文件打包为 asar 归档 |
-| `--ignore=...` | 排除源码/配置等非运行时文件 |
-
-### 3. 产物
-
-```
-D:\ttmux-test\ttmux-win32-x64\
-├── ttmux.exe          # 主程序（~180 MB）
-├── resources/
-│   └── app.asar       # 应用代码归档
-├── *.dll              # Electron 运行时依赖
-└── ...
-```
-
-## 开发模式（热更新）
-
-```powershell
+npm ci
 npm run dev
 ```
 
-无需打包，直接启动 Electron + Vite 热更新。
-
-## 发布版打包（安装程序）
-
-如需生成 NSIS 安装程序或 portable exe（使用 electron-builder）：
+运行类型检查和单元测试：
 
 ```powershell
-npm run package:installer   # NSIS 安装程序 → release/
-npm run package:portable    # Portable exe → release/
+npx tsc --noEmit
+npm test
+py -3 -m unittest -v tests/relay_test.py
 ```
 
-> 注意：发布版打包耗时较长（2-5 分钟），测试阶段建议用 `build_exe.bat`。
+## 生成解压版
+
+```powershell
+npm run build
+node pack-v05.cjs
+```
+
+程序位于输出目录中的 `ttmux-win32-x64\ttmux.exe`；分发时保留整个 `ttmux-win32-x64` 文件夹。
+默认输出目录在 D 盘。要换盘或保留不同构建，可在打包前将 `$env:TTMUX_OUT_DIR` 设为仓库以外的新目录。
+
+## 生成安装包
+
+用 `npm run package:installer` 生成 NSIS 安装程序，或用 `npm run package:portable` 生成单文件便携版。两者输出到 `release/`。
+使用 Inno Setup 的发布流程见 [RELEASE.md](RELEASE.md)。

@@ -42,7 +42,6 @@ packager({
     /^\/\.vscode/,
     /^\/\.backup-t7b3/,
     /\/\$null/,
-    /^\/DEVELOPMENT/,
     /^\/BUILD\.md/,
     /^\/RELEASE\.md/,
     /^\/CLAUDE\.md/,
