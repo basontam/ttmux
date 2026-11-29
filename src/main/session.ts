@@ -19,6 +19,7 @@ export interface SessionData {
       url?: string
       bufferKey?: string
       restoreCommand?: string
+      remote?: import('../shared/remoteWorkspace').RemoteBinding
     }[]
   }[]
   activeWorkspaceIndex: number

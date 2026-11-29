@@ -1,5 +1,5 @@
 ﻿import React, { useState, useRef, useCallback, useEffect } from 'react'
-import type { Workspace, Notification } from '../App'
+import type { Workspace, Notification, PaneInfo } from '../App'
 import UpdateBar from './UpdateBar'
 
 function formatRelativeTime(ts: number): string {
@@ -14,6 +14,7 @@ function formatRelativeTime(ts: number): string {
 }
 
 interface Props {
+  panes: Map<number,PaneInfo>
   workspaces: Workspace[]
   activeId: number
   onSelect: (id: number) => void
@@ -29,7 +30,7 @@ const MIN_WIDTH = 160
 const MAX_WIDTH = 500
 const STORAGE_KEY = 'ttmux.sidebar.width'
 
-export default function Sidebar({ workspaces, activeId, onSelect, onAdd, onClose, onRename, onChangeCwd, onSettings, notifications }: Props) {
+export default function Sidebar({ panes, workspaces, activeId, onSelect, onAdd, onClose, onRename, onChangeCwd, onSettings, notifications }: Props) {
   const [renamingId, setRenamingId] = useState<number | null>(null)
   const [renameValue, setRenameValue] = useState('')
 
@@ -99,6 +100,8 @@ export default function Sidebar({ workspaces, activeId, onSelect, onAdd, onClose
         {workspaces.map(ws => {
           const wsNotifs = notifications.filter(n => n.workspaceId === ws.id && !n.read)
           const isRenaming = renamingId === ws.id
+          const pane = panes.get(ws.activePaneId)
+          const status = pane?.remoteStatus
 
           return (
             <div
@@ -176,6 +179,12 @@ export default function Sidebar({ workspaces, activeId, onSelect, onAdd, onClose
               </div>
 
               {/* 当前关联的 Claude 对话话题 */}
+              {pane?.remote && !isRenaming && <div className="pl-5 mt-1 text-xs text-text-muted" title={status?.reason}>
+                {status?.phase==='connected' ? '已连接' : status?.phase==='paused' ? status.reason : status?.phase==='waiting' ? '已断开' : '正在接回'}
+                {(status?.phase==='waiting'||status?.phase==='paused') && <button className="ml-2 text-accent" onClick={e=>{
+                  e.stopPropagation(); if (pane.ptyId!=null) void window.ttmux.remote.retry(pane.ptyId)
+                }}>重新连接</button>}
+              </div>}
               {ws.topic && !isRenaming && (
                 <div className="mt-1 text-xs text-text-placeholder pl-5 truncate flex items-center gap-1" title={ws.topic}>
                   <span className="text-accent-green flex-shrink-0">💬</span>

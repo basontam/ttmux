@@ -1,0 +1,121 @@
+// Optional renderer smoke, after npm run build. Every browser request is intercepted.
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+async function run() {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN || undefined,
+    args: ['--disable-background-networking'],
+  })
+  try {
+    const page = await browser.newPage()
+    const errors = []
+    page.setDefaultTimeout(9000)
+    page.on('pageerror', (e) => {
+      errors.push(e.message)
+      console.error(e.message)
+    })
+    await page.route('**/*', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin !== 'https://ttmux.test') return route.abort()
+      const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
+      const mime = { '.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html' }
+      await route.fulfill({
+        contentType: mime[path.extname(name)] || 'application/octet-stream',
+        body: await fs.readFile(path.join(__dirname, '../dist/renderer', name)),
+      })
+    })
+    await page.addInitScript(() => {
+      let seq = 0,
+        listener = () => {},
+        phase = 'waiting'
+      const noop = () => {},
+        asyncNoop = async () => undefined
+      const data = {
+        version: 2,
+        activeWorkspaceIndex: 0,
+        workspaces: ['Alpha', 'Bravo'].map((name) => ({
+          uuid: name,
+          name,
+          cwd: '',
+          splitLayout: { type: 'leaf' },
+          panes: [
+            {
+              type: 'terminal',
+              cwd: '',
+              title: name,
+              remote: { host: 'fixture', session: name, root: '/' + name },
+            },
+          ],
+        })),
+      }
+      window.ttmux = {
+        session: { load: async () => data, save: asyncNoop },
+        localTask: asyncNoop,
+        config: { load: async () => ({}) },
+        pty: {
+          create: async () => ({ id: ++seq, pid: 0 }),
+          onData: () => noop,
+          onExit: () => noop,
+          resize: asyncNoop,
+          write: () => {
+            throw Error('unexpected terminal input')
+          },
+          kill: asyncNoop,
+        },
+        claude: {
+          setActivePane: asyncNoop,
+          bind: asyncNoop,
+          unbind: asyncNoop,
+          state: asyncNoop,
+          onUpdate: () => noop,
+        },
+        fs: { readFile: async (s) => 'preview ' + s, gitBranch: asyncNoop },
+        remote: {
+          prefer: asyncNoop,
+          status: async () => ({ phase }),
+          retry: async (id) => {
+            phase = 'connected'
+            listener(id, { phase })
+          },
+          wake: asyncNoop,
+          onStatus: (f) => {
+            listener = f
+            return noop
+          },
+          onProgress: () => noop,
+          cancel: asyncNoop,
+          files: async (id, req, op, p) => {
+            if (op === 'list')
+              return { entries: [{ name: 'report.txt', kind: 'file', size: 10 }], more: false }
+            if (op === 'preview') return '/fixture/' + id + '/report.txt'
+            if (op === 'download') return 'report.txt'
+          },
+        },
+      }
+    })
+    await page.goto('https://ttmux.test/')
+    await page.getByRole('button', { name: '重新连接' }).first().click()
+    await page.getByText('已连接', { exact: true }).first().waitFor()
+    await page.keyboard.press('Control+Shift+f')
+    await page.getByRole('button', { name: 'report.txt', exact: true }).click()
+    await page.getByText(/preview \/fixture\/\d+\/report.txt/).waitFor()
+    await page.getByRole('button', { name: '‹ report.txt' }).click()
+    await page.getByRole('button', { name: '下载 report.txt' }).click()
+    await page.getByText('已下载：report.txt').waitFor()
+    await page.getByText('Bravo', { exact: true }).first().click()
+    await page.getByText('fixture:/Bravo/').waitFor()
+    assert.equal(await page.getByText('已下载：report.txt').count(), 0)
+    assert.deepEqual(errors, [])
+    console.log(
+      'Offline renderer: reconnect, verified state, remote preview, download, workspace isolation OK',
+    )
+  } finally {
+    await browser.close()
+  }
+}
+run().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})

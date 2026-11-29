@@ -1,5 +1,6 @@
 import type { PaneInfo, SplitNode, Workspace } from '../App'
 import type { SessionData } from '../../main/session'
+import { binding, legacyLaunch } from '../../shared/remoteWorkspace'
 
 export function leafPaneIds(node: SplitNode): number[] {
   return node.type === 'leaf' ? [node.paneId] : [...leafPaneIds(node.first), ...leafPaneIds(node.second)]
@@ -15,7 +16,7 @@ export function serializeWorkspaceSession(workspaces: Workspace[], panes: Map<nu
         const pane = panes.get(id)
         if (!pane) throw new Error('工作区布局引用了不存在的终端')
         return { cwd: pane.cwd, title: pane.title, type: pane.type, url: pane.url,
-          bufferKey: pane.bufferKey, restoreCommand: pane.restoreCommand }
+          bufferKey: pane.bufferKey, remote: pane.remote, restoreCommand: pane.remote ? undefined : pane.restoreCommand }
       }),
     })),
     activeWorkspaceIndex: workspaces.findIndex(ws => ws.id === activeId),
@@ -35,10 +36,13 @@ export function restoreWorkspacePanes(saved: SessionData['workspaces'][number], 
     const old = saved.panes?.[index]
     const id = nextId()
     const restoreCommand = typeof old?.restoreCommand === 'string' ? old.restoreCommand : undefined
+    let remote
+    try { if (old?.type !== 'browser') remote = old?.remote ? binding(old.remote) : legacyLaunch(restoreCommand)?.remote } catch { /* invalid legacy binding stays offline */ }
+    const startup = old?.remote || remote || /^\s*ssh(?:\.exe)?\s/i.test(restoreCommand || '') ? undefined : restoreCommand
     panes.push({ id, ptyId: null, cwd: old?.cwd ?? saved.cwd ?? '', title: old?.title || 'PowerShell',
       type: old?.type === 'browser' ? 'browser' : 'terminal', url: old?.url,
       bufferKey: old?.bufferKey || `${ws.uuid.replace(/[^A-Za-z0-9_.-]/g, '')}-${index}`,
-      restoreCommand, startupCommand: old?.type === 'browser' ? undefined : restoreCommand })
+      remote, restoreCommand: remote ? undefined : restoreCommand, startupCommand: old?.type === 'browser' ? undefined : startup })
     return { type: 'leaf', paneId: id }
   }
   ws.splits = walk(saved.splitLayout)

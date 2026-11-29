@@ -10,6 +10,7 @@ import SettingsPanel from './components/SettingsPanel'
 import ClaudeUsageBar from './components/ClaudeUsageBar'
 import NewWorkspaceDialog from './components/NewWorkspaceDialog'
 import WorkspaceSwitcher from './components/WorkspaceSwitcher'
+import { binding, legacyLaunch, type RemoteBinding, type RemoteStatus } from '../shared/remoteWorkspace'
 import { useHotkeys } from './hooks/useHotkeys'
 import { applyExternalWorkspaceMetadata, assignMissingBufferKeys, restoreWorkspacePanes, serializeWorkspaceSession } from './utils/workspaceSession'
 import { applyLocalTasks, collectLocalTasks, type LocalTaskUpdate } from './utils/localTaskSession'
@@ -56,6 +57,9 @@ export interface PaneInfo {
   restoreCommand?: string
   /** 从磁盘恢复时执行一次，重挂载时不重复运行。 */
   startupCommand?: string
+  remote?: RemoteBinding
+  remoteStatus?: RemoteStatus
+  launchTicket?: string
 }
 
 export interface Notification {
@@ -309,6 +313,23 @@ export default function App() {
 
   // 监听 pty-ready 事件
   useEffect(() => {
+    const project = (id:number,s:RemoteStatus) => setPanes(prev => {
+      const pane = [...prev.values()].find(p=>p.remote && p.ptyId===id)
+      if (!pane?.remote) return prev
+      return new Map(prev).set(pane.id,{...pane, remoteStatus:s, remote:{...pane.remote,identity:s.identity ?? pane.remote.identity}})
+    })
+    const off = window.ttmux?.remote?.onStatus(project)
+    const wake = () => { void window.ttmux?.remote?.wake() }
+    window.addEventListener('online',wake)
+    function sync(e:Event) {
+      const id=(e as CustomEvent).detail.ptyId
+      void window.ttmux?.remote?.status(id).then(s=>{ if (s) project(id,s) })
+    }
+    window.addEventListener('ttmux:pty-ready',sync)
+    return () => { off?.(); window.removeEventListener('online',wake); window.removeEventListener('ttmux:pty-ready',sync) }
+  }, [])
+
+  useEffect(() => {
     const handlePtyReady = (e: Event) => {
       const detail = (e as CustomEvent).detail
       if (!detail?.paneId || !detail?.ptyId) return
@@ -331,7 +352,7 @@ export default function App() {
         const pane = prev.get(detail.paneId)
         if (!pane) return prev
         const next = new Map(prev)
-        next.set(detail.paneId, { ...pane, ptyId: detail.ptyId })
+        next.set(detail.paneId, { ...pane, ptyId: detail.ptyId, launchTicket:undefined })
         return next
       })
     }
@@ -394,6 +415,9 @@ export default function App() {
   }, [sessionLoaded, workspaces, activeWorkspaceId, panes])
 
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0]
+  const activeRemote = panes.get(activeWorkspace?.activePaneId)
+  const preferredRemoteId = activeRemote?.remote ? activeRemote.ptyId : null
+  useEffect(()=>{ void window.ttmux?.remote?.prefer(preferredRemoteId ?? null) },[preferredRemoteId])
 
   // 悬浮球优先显示当前活跃 pane 的会话：活跃 pane 变化时上报主进程
   useEffect(() => {
@@ -409,13 +433,13 @@ export default function App() {
     setShowNewWsDialog(true)
   }, [])
 
-  const confirmNewWorkspace = useCallback((customName?: string) => {
+  const confirmNewWorkspace = useCallback((customName?: string, remote?:RemoteBinding) => {
     setShowNewWsDialog(false)
     const name = customName?.trim() || `Workspace ${workspaces.length + 1}`
     const ws = createWorkspace(name)
     const pane: PaneInfo = {
       id: ws.activePaneId, ptyId: null, title: 'PowerShell', cwd: '', type: 'terminal',
-      bufferKey: makeBufferKey(ws.uuid, 0),
+      bufferKey: makeBufferKey(ws.uuid, 0), remote,
     }
     setPanes(prev => new Map(prev).set(pane.id, pane))
     setWorkspaces(prev => [...prev, ws])
@@ -423,6 +447,13 @@ export default function App() {
   }, [workspaces])
 
   const closeWorkspace = useCallback((id: number) => {
+    const ws = workspacesRef.current.find(w=>w.id===id)
+    if (ws && workspacesRef.current.length>1) {
+      for (const paneId of collectLeafPaneIds(ws.splits)) {
+        const p=panesRef.current.get(paneId)
+        if (p?.remote && p.ptyId!=null) void window.ttmux.pty.kill(p.ptyId)
+      }
+    }
     setWorkspaces(prev => {
       const filtered = prev.filter(w => w.id !== id)
       if (filtered.length === 0) return prev
@@ -471,8 +502,10 @@ export default function App() {
 
   // 关闭指定 pane（如果是最后一个则不允许关闭）
   const closePaneById = useCallback((paneId: number) => {
+    const owner = workspacesRef.current.find(ws=>collectLeafPaneIds(ws.splits).includes(paneId))
+    if (!owner || owner.splits.type==='leaf') return
     // 显式杀掉 PTY（TerminalPane unmount 时不再自动 kill）
-    const pane = panes.get(paneId)
+    const pane = panesRef.current.get(paneId)
     if (pane?.ptyId != null) {
       try { window.ttmux.pty.kill(pane.ptyId) } catch {}
     }
@@ -648,7 +681,7 @@ export default function App() {
     const currentCwd = activeWorkspace?.cwd || ''
     const isSameFolder = currentCwd && folder.replace(/[\\/]+$/, '').toLowerCase() === currentCwd.replace(/[\\/]+$/, '').toLowerCase()
     // 如果当前 workspace 没有 cwd（空白状态），直接复用当前 workspace
-    const reuseCurrentWs = !currentCwd || isSameFolder
+    const reuseCurrentWs = !panesRef.current.get(activeWorkspace.activePaneId)?.remote && (!currentCwd || isSameFolder)
 
     if (reuseCurrentWs) {
       // 复用当前 workspace：销毁重建 PTY，干净地执行恢复
@@ -800,6 +833,9 @@ export default function App() {
             const cwd: string = typeof params?.cwd === 'string' ? params.cwd.trim() : ''
             const topic: string = typeof params?.topic === 'string' ? params.topic.trim() : ''
             const reuse: boolean = params?.reuse === true
+            const legacy = legacyLaunch(cmd)
+            const remote = params?.remote ? binding(params.remote) : legacy?.remote
+            if (params?.remote && cmd) { reply({warning:'结构化接回请求不能包含启动命令',delivered:false}); break }
             // ServerSync 的 SSH 入口会挂接远端 tmux；普通命令不自动重放。
             const restoreCommand = /^ssh(?:\.exe)?\s/i.test(cmd.trim()) ? cmd : undefined
 
@@ -810,8 +846,23 @@ export default function App() {
             if (existing) {
               setActiveWorkspaceId(existing.id)
               revealMain()
-              const targetPane = existing.activePaneId
+              const targetPane = remote ? collectLeafPaneIds(existing.splits).find(id=>{
+                const b=panesRef.current.get(id)?.remote
+                return b?.host===remote.host && b.session===remote.session
+              }) ?? existing.activePaneId : existing.activePaneId
               const current = panesRef.current.get(targetPane)
+              if (remote || current?.remote) {
+                if (!remote || current?.remote?.host!==remote.host || current.remote.session!==remote.session ||
+                    (remote.claudeSessionId && remote.claudeSessionId!==current.remote.claudeSessionId)) {
+                  reply({warning:'此工作区绑定不同的终端，未发送命令',delivered:false}); break
+                }
+                const status = current.ptyId!=null ? await window.ttmux.remote.status(current.ptyId) : undefined
+                if (current.ptyId!=null && status?.phase!=='connected') await window.ttmux.remote.retry(current.ptyId)
+                setWorkspaces(prev=>prev.map(w=>w.id===existing.id ? applyExternalWorkspaceMetadata(w,cwd,topic) : w))
+                reply({workspaceId:`w-${existing.id}`,paneId:`p-${targetPane}`,created:false,attached:status?.phase==='connected',
+                  ...(legacy ? {warning:'当前终端已连接远端或正在接回，请核验原连接'} : {})})
+                break
+              }
               const ptyId = readyPtysRef.current.get(targetPane) ?? current?.ptyId
               const metadata = applyExternalWorkspaceMetadata(existing, cwd, topic)
               const syncMetadata = () => {
@@ -829,7 +880,7 @@ export default function App() {
                 // 已挂接的 SSH 不能接收第二条 shell 命令，否则命令会成为 Claude 提示词。
                 if (current?.restoreCommand === cmd) {
                   syncMetadata()
-                  reply({ workspaceId: `w-${existing.id}`, paneId: `p-${targetPane}`, created: false, attached: true })
+                  reply({ workspaceId: `w-${existing.id}`, paneId: `p-${targetPane}`, created: false, attached: false, warning:'当前终端已连接远端，尚未核验 tmux' })
                 } else {
                   reply({ workspaceId: `w-${existing.id}`, paneId: `p-${targetPane}`, created: false,
                     warning: '当前终端已连接远端，请先退出连接再切换任务' })
@@ -858,7 +909,7 @@ export default function App() {
             ws.topic = topic || undefined
             const pane: PaneInfo = {
               id: ws.activePaneId, ptyId: null, title: 'PowerShell',
-              cwd, type: 'terminal', bufferKey: makeBufferKey(ws.uuid, 0), restoreCommand,
+              cwd, type: 'terminal', bufferKey: makeBufferKey(ws.uuid, 0), remote, launchTicket: legacy ? params.ticket : undefined, restoreCommand:remote ? undefined : restoreCommand,
             }
             setPanes(prev => new Map(prev).set(pane.id, pane))
             setWorkspaces(prev => [...prev, ws])
@@ -866,7 +917,7 @@ export default function App() {
             revealMain()
 
             let delivered = true
-            if (cmd) delivered = await runWhenPtyReady(ws.activePaneId, cmd)
+            if (cmd && !remote) delivered = await runWhenPtyReady(ws.activePaneId, cmd)
             reply({
               workspaceId: `w-${ws.id}`,
               paneId: `p-${ws.activePaneId}`,
@@ -1028,6 +1079,7 @@ export default function App() {
       <div className="flex-1 flex overflow-hidden">
         {sidebarVisible && (
           <Sidebar
+            panes={panes}
             workspaces={workspaces}
             activeId={activeWorkspaceId}
             onSelect={(id) => {
@@ -1049,7 +1101,7 @@ export default function App() {
               const ws = workspaces.find(w => w.id === id)
               if (ws) {
                 const pane = panes.get(ws.activePaneId)
-                if (pane?.ptyId !== null && pane?.ptyId !== undefined) {
+                if (!pane?.remote && pane?.ptyId !== null && pane?.ptyId !== undefined) {
                   // cmd 需要 /d 才能跨盘；PowerShell 和 bash 都接受 cd /d (PowerShell 会忽略 /d 但能 cd)
                   // 最稳健做法：先用反引号包裹 /d，PowerShell 会当成参数；或者分两步
                   // 直接用 `cd /d "path"` 在 cmd 中工作；PowerShell 中等价于 Set-Location 也支持
@@ -1073,6 +1125,12 @@ export default function App() {
 
         {/* Center Panel: Files / Diff / Preview */}
         <RightPanel
+          key={activeWorkspace.activePaneId}
+          pane={panes.get(activeWorkspace.activePaneId)}
+          onRoot={root=>setPanes(prev=>{
+            const p=prev.get(activeWorkspace.activePaneId)
+            return p?.remote ? new Map(prev).set(p.id,{...p,remote:{...p.remote,root}}) : prev
+          })}
           visible={rightPaneType !== null}
           type={rightPaneType}
           cwd={activeWorkspace.cwd || ''}

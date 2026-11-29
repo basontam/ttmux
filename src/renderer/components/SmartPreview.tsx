@@ -7,11 +7,12 @@ import WordViewer from './WordViewer'
 import PptxViewer from './PptxViewer'
 
 interface Props {
+  remote?: boolean
   filePath: string
   onClose?: () => void
 }
 
-export default function SmartPreview({ filePath, onClose }: Props) {
+export default function SmartPreview({ remote, filePath, onClose }: Props) {
   if (!filePath) {
     return (
       <div className="h-full flex items-center justify-center text-text-muted text-sm bg-term-bg">
@@ -78,7 +79,7 @@ export default function SmartPreview({ filePath, onClose }: Props) {
         <Header kind="Document" badge={ext.toUpperCase()} />
         <div className="flex-1 overflow-hidden">
           {ext === 'docx' ? (
-            <WordViewer filePath={filePath} />
+            <WordViewer filePath={filePath} textOnly={remote}/>
           ) : (
             <div className="p-6 text-center text-text-muted text-sm">
               <div className="mb-2">⚠ Old .doc format is not supported</div>

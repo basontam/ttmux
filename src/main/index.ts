@@ -1,10 +1,13 @@
 // Electron 主进程 — 窗口管理 + PTY 进程池
-import { app, BrowserWindow, ipcMain, shell, Notification, webContents, nativeImage, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, Notification, webContents, nativeImage, dialog, powerMonitor } from 'electron'
 import { requestSessionFlush } from './sessionFlush'
 import { findOwnedLocalTask } from './localTask'
 import { homedir } from 'os'
 import { join } from 'path'
 import * as pty from 'node-pty'
+import { RemoteAttach, probe } from './remoteAttach'
+import { setupRemoteFiles } from './remoteFiles'
+import { binding, type RemoteBinding } from '../shared/remoteWorkspace'
 import { saveSession, loadSession, setupSessionBufferIPC } from './session'
 import { showToast } from './notify'
 import { setupSmartPaste } from './smartPaste'
@@ -58,6 +61,8 @@ app.on('will-quit', () => {
   isQuitting = true
   ptyProcesses.forEach(proc => { try { proc.kill() } catch {} })
   ptyProcesses.clear()
+  for (const client of remotes.values()) client.close()
+  remotes.clear()
   stopSocketServer()
   // T8：updater.ts 导出了 stopAutoUpdater 但从未被调用，
   // 4 小时轮询的 interval 在退出流程中不会被清理
@@ -71,6 +76,10 @@ app.on('will-quit', () => {
 // PTY 实例池
 const ptyProcesses = new Map<number, pty.IPty>()
 let nextPtyId = 1
+const remotes = new Map<number, RemoteAttach>()
+function requireWorkspaceWindow(e:Electron.IpcMainInvokeEvent) {
+  if (e.sender !== getMainWindowSafe()?.webContents || e.senderFrame !== e.sender.mainFrame) throw Error('非工作区窗口')
+}
 
 let windowsProcessSnapshot: ProcessRecord[] = []
 let windowsProcessSnapshotAt = 0
@@ -209,7 +218,13 @@ function createWindow(): BrowserWindow {
   win.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     if (isMainFrame) logRendererFailure(`页面加载失败 code=${code} ${description} url=${url}`)
   })
+  const releaseRemotes = () => {
+    for (const client of remotes.values()) client.close()
+    remotes.clear()
+  }
+  win.once('closed',releaseRemotes)
   win.webContents.on('render-process-gone', (_event, details) => {
+    releaseRemotes()
     logRendererFailure(`渲染进程退出 reason=${details.reason} exitCode=${details.exitCode}`)
   })
   win.webContents.on('console-message', (_event, level, message, line, source) => {
@@ -301,8 +316,21 @@ ipcMain.handle('recent:clear', () => {
 
 // ─── PTY IPC 处理 ───
 
-ipcMain.handle('pty:create', (_event, options: { cols: number; rows: number; cwd?: string }) => {
+ipcMain.handle('pty:create', (event, options: { cols: number; rows: number; cwd?: string; remote?: RemoteBinding; ticket?: string }) => {
   const id = nextPtyId++
+  if (options.remote) {
+    requireWorkspaceWindow(event)
+    const send = (channel:string, data:unknown) => {
+      if (!event.sender.isDestroyed()) event.sender.send(channel,id,data)
+    }
+    const client = new RemoteAttach(binding(options.remote), {
+      spawn: (args,cols,rows) => pty.spawn('ssh',args,{ cols,rows,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'} }),
+      probe,
+    }, data => send('pty:data',data), status => send('remote:status',status), options.cols,options.rows,options.ticket)
+    remotes.set(id,client)
+    client.request()
+    return {id,pid:0}
+  }
   const shellPath = getDefaultShell()
   const effectiveCwd = options.cwd || process.env.USERPROFILE || process.cwd()
   mlog('PTY', `Creating PTY #${id}, shell: ${shellPath}, cols: ${options.cols}, rows: ${options.rows}, cwd: ${effectiveCwd}`)
@@ -342,16 +370,19 @@ ipcMain.handle('pty:create', (_event, options: { cols: number; rows: number; cwd
 })
 
 ipcMain.handle('pty:write', (_event, id: number, data: string) => {
+  if (remotes.has(id)) { requireWorkspaceWindow(_event); return remotes.get(id)!.write(data) }
   const proc = ptyProcesses.get(id)
   if (proc) proc.write(data)
 })
 
 ipcMain.handle('pty:resize', (_event, id: number, cols: number, rows: number) => {
+  if (remotes.has(id)) { requireWorkspaceWindow(_event); return remotes.get(id)!.resize(cols,rows) }
   const proc = ptyProcesses.get(id)
   if (proc) proc.resize(cols, rows)
 })
 
 ipcMain.handle('pty:kill', (_event, id: number) => {
+  if (remotes.has(id)) { requireWorkspaceWindow(_event); remotes.get(id)!.close(); remotes.delete(id); return }
   const proc = ptyProcesses.get(id)
   if (proc) {
     proc.kill()
@@ -392,6 +423,7 @@ ipcMain.handle('pty:isAgentRunning', async (_event, id: number) => {
 
 // 远端会话所在 pane 里是否还有 ssh 之类的远程启动器进程；ssh 退出后 ClaudeUsageBar 据此立即解绑远端 monitor
 ipcMain.handle('pty:isRemoteLaunched', async (_event, id: number) => {
+  if (remotes.has(id)) return remotes.get(id)!.status.phase === 'connected'
   const proc = ptyProcesses.get(id)
   if (!proc) return false
   try {
@@ -409,6 +441,16 @@ ipcMain.handle('pty:isRemoteLaunched', async (_event, id: number) => {
 // ─── 文件系统 + 智能粘贴 ───
 
 setupFileSystemIPC()
+setupRemoteFiles(remotes,requireWorkspaceWindow)
+ipcMain.handle('remote:status', (e,id:number) => {requireWorkspaceWindow(e); return remotes.get(id)?.status})
+ipcMain.handle('remote:retry', (e,id:number) => {requireWorkspaceWindow(e); remotes.get(id)?.request(true)})
+ipcMain.handle('remote:prefer', (e,id:number|null) => {requireWorkspaceWindow(e); for (const [key,c] of remotes) c.preferred=key===id})
+function retryWaiting() {
+  for (const c of remotes.values()) if (c.preferred && c.status.phase==='waiting') c.request(true)
+  for (const client of remotes.values()) if (client.status.phase === 'waiting') client.request()
+}
+ipcMain.handle('remote:wake', e=>{requireWorkspaceWindow(e); retryWaiting()})
+app.whenReady().then(()=>powerMonitor.on('resume',retryWaiting))
 // V6-2：终端滚动缓冲的落盘/读取 IPC
 setupSessionBufferIPC()
 setupSmartPaste()

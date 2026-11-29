@@ -2,6 +2,8 @@ import React, { useState, useRef, useCallback, useEffect } from 'react'
 import FileTreePane from './FileTreePane'
 import GitPanel from './GitPanel'
 import SmartPreview from './SmartPreview'
+import RemoteFilesPane from './RemoteFilesPane'
+import type { PaneInfo } from '../App'
 import VaultPane from './VaultPane'
 import KanbanPanel from './KanbanPanel'
 import ContextLedger from './ContextLedger'
@@ -11,6 +13,8 @@ import PromptLibrary from './PromptLibrary'
 export type RightPaneType = 'files' | 'git' | 'preview' | 'vault' | 'kanban' | 'usage' | 'memory' | 'prompts' | null
 
 interface Props {
+  pane?:PaneInfo
+  onRoot:(root:string)=>void
   visible: boolean
   type: RightPaneType
   cwd: string
@@ -28,7 +32,9 @@ const MIN_WIDTH = 200
 const MAX_WIDTH = 800
 const STORAGE_KEY = 'ttmux.rightPanel.width'
 
-export default function RightPanel({ visible, type, cwd, selectedFile, activePaneId, onSelectFile, onChangeType, onClearSelectedFile, onFileInsert, onResumeSession, onPromptInject }: Props) {
+export default function RightPanel({ pane,onRoot,visible, type, cwd, selectedFile, activePaneId, onSelectFile, onChangeType, onClearSelectedFile, onFileInsert, onResumeSession, onPromptInject }: Props) {
+  const [local,setLocal]=useState(false)
+  const filesTab=type==='files'||type==='preview'
   const [width, setWidth] = useState<number>(() => {
     const saved = localStorage.getItem(STORAGE_KEY)
     return saved ? Number(saved) : 360
@@ -96,15 +102,20 @@ export default function RightPanel({ visible, type, cwd, selectedFile, activePan
         </div>
 
         {/* 内容 */}
+        {pane?.remote && filesTab && <div className="flex gap-3 px-3 py-1 text-xs border-b border-border-subtle">
+          <button aria-pressed={!local} className={!local?'text-accent':''} onClick={()=>{setLocal(false);onChangeType('files')}}>服务器</button>
+          <button aria-pressed={local} className={local?'text-accent':''} onClick={()=>{setLocal(true);onChangeType('files')}}>本地</button>
+        </div>}
         <div className="flex-1 overflow-hidden">
-          {type === 'files' && <FileTreePane rootPath={cwd} onFileSelect={onSelectFile} onFileInsert={onFileInsert} />}
+          {pane?.remote && filesTab && !local && <RemoteFilesPane pane={pane} onRoot={onRoot} previewMode={type==='preview'} onPreview={v=>onChangeType(v?'preview':'files')}/>}
+          {type === 'files' && (!pane?.remote||local) && <FileTreePane rootPath={cwd} onFileSelect={onSelectFile} onFileInsert={onFileInsert} />}
           {type === 'git' && <GitPanel cwd={cwd} />}
           {type === 'kanban' && <KanbanPanel paneId={activePaneId} />}
           {type === 'usage' && <ContextLedger paneId={activePaneId} />}
           {type === 'memory' && <MemoryPanel cwd={cwd} />}
           {type === 'prompts' && <PromptLibrary onInject={onPromptInject} />}
           {type === 'vault' && <VaultPane cwd={cwd} onResumeSession={onResumeSession} />}
-          {type === 'preview' && <SmartPreview filePath={selectedFile} onClose={onClearSelectedFile} />}
+          {type === 'preview' && (!pane?.remote||local) && <SmartPreview filePath={selectedFile} onClose={onClearSelectedFile} />}
         </div>
       </div>
 

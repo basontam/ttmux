@@ -2,6 +2,7 @@
 import { createServer, Server, Socket } from 'net'
 import { BrowserWindow, app } from 'electron'
 import { mlog } from './log'
+import { issueLaunchTicket } from './remoteAttach'
 
 const PIPE_NAME = '\\\\.\\pipe\\ttmux'
 
@@ -112,7 +113,7 @@ function handleRequest(req: SocketRequest, socket: Socket, win: BrowserWindow | 
         respond(undefined, { code: -32602, message: 'params.name is required' })
         break
       }
-      askRenderer(win, 'run_workspace', req.params, 20000).then(r => forward(respond, r))
+      askRenderer(win, 'run_workspace', { ...req.params, ticket: issueLaunchTicket(req.params.cmd) }, 20000).then(r => forward(respond, r))
       break
 
     // ServerSync 请求新增：按名字切换工作区并置顶窗口

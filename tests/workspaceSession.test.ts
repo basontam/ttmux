@@ -23,7 +23,8 @@ describe('工作区任务恢复', () => {
     const restored = restoreWorkspacePanes(saved.workspaces[0], next, () => ++id)
     expect(restored.map(p => p.id)).toEqual([101, 102])
     expect(restored.map(p => p.ptyId)).toEqual([null, null])
-    expect(restored.map(p => p.startupCommand)).toEqual([command, local])
+    expect(restored.map(p => p.startupCommand)).toEqual([undefined, local])
+    expect(restored[0].restoreCommand).toBe(command) // preserve legacy data without replaying arbitrary SSH
     expect(restored.map(p => p.bufferKey)).toEqual(['stable-2', 'stable-5'])
     expect(next.activePaneId).toBe(102)
     expect(next.topic).toBe('同步远端 Claude 会话')

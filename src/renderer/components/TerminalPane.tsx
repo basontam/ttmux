@@ -430,7 +430,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
     // 监听外部 reset-pty 事件（App.tsx Vault 恢复等场景触发）
     const handleResetPty = (e: Event) => {
       const detail = (e as CustomEvent).detail
-      if (detail?.paneId !== pane.id) return
+      if (detail?.paneId !== pane.id || pane.remote) return
       resetPty(term, detail.cwd, detail.initCmd)
     }
     window.addEventListener('ttmux:reset-pty', handleResetPty)
@@ -509,7 +509,7 @@ export default function TerminalPane({ pane, onNotification, onUrlDetected }: Pr
       }
 
       debug('TerminalPane', `initPty cols=${cols} rows=${rows} cwd=${effectiveCwd || '(default)'}`)
-      window.ttmux.pty.create({ cols, rows, cwd: effectiveCwd }).then(({ id }) => {
+      window.ttmux.pty.create({ cols, rows, cwd: effectiveCwd, remote:pane.remote, ticket:pane.launchTicket }).then(({ id }) => {
         if (disposed) {
           try { window.ttmux.pty.kill(id) } catch {}
           return

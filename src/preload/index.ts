@@ -20,6 +20,23 @@ export type WindowApi = {
 }
 
 contextBridge.exposeInMainWorld('ttmux', {
+  remote: {
+    prefer:(id:number|null)=>ipcRenderer.invoke('remote:prefer',id),
+    root: (id:number,root:string)=>ipcRenderer.invoke('remote:root',id,root),
+    files: (id:number,req:string,op:string,path:string,offset?:number)=>ipcRenderer.invoke('remote:files',id,req,op,path,offset),
+    cancel: (req:string)=>ipcRenderer.invoke('remote:cancel',req),
+    onProgress: (cb:(req:string,bytes:number,size:number)=>void)=>{
+      const f=(_e:unknown,req:string,n:number,size:number)=>cb(req,n,size)
+      ipcRenderer.on('remote:progress',f); return ()=>ipcRenderer.removeListener('remote:progress',f)
+    },
+    status: (id:number) => ipcRenderer.invoke('remote:status',id),
+    retry: (id:number) => ipcRenderer.invoke('remote:retry',id),
+    wake: () => ipcRenderer.invoke('remote:wake'),
+    onStatus: (cb: (id:number,status:any)=>void) => {
+      const f = (_e:unknown,id:number,s:unknown) => cb(id,s)
+      ipcRenderer.on('remote:status',f); return () => ipcRenderer.removeListener('remote:status',f)
+    },
+  },
   pty: {
     create: (options: { cols: number; rows: number; cwd?: string }) =>
       ipcRenderer.invoke('pty:create', options),
