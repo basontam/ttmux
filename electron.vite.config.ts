@@ -11,7 +11,7 @@ export default defineConfig({
         formats: ['cjs']
       },
       rollupOptions: {
-        external: ['node-pty', 'electron-store', 'ssh2', 'child_process', 'fs', 'path', 'os', 'net'],
+        external: ['node-pty', 'electron-store', 'ssh2', 'child_process', 'fs', 'original-fs', 'path', 'os', 'net'],
         output: {
           entryFileNames: '[name].cjs'
         }

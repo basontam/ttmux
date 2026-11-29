@@ -1,6 +1,8 @@
 // Electron 主进程 — 窗口管理 + PTY 进程池
 import { app, BrowserWindow, ipcMain, shell, Notification, webContents, nativeImage, dialog, powerMonitor } from 'electron'
 import { requestSessionFlush } from './sessionFlush'
+import { promises as rawFs } from 'original-fs'
+import { offerFirstRunInstall } from './firstRunInstall'
 import { findOwnedLocalTask } from './localTask'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -33,6 +35,7 @@ import { type ProcessRecord, isProcessRecordMatch, isAgentProcessRecord, isAgent
 // 退出标志 — 区分"关闭窗口到托盘"和"真正退出"
 let isQuitting = false
 let savingBeforeQuit = false
+let installInFlight: Promise<void> | undefined
 app.on('before-quit', event => {
   if (isQuitting) return
   const win = getMainWindowSafe()
@@ -42,6 +45,7 @@ app.on('before-quit', event => {
   savingBeforeQuit = true
   void (async () => {
     try {
+      await installInFlight
       await requestSessionFlush(win.webContents)
     } catch (error) {
       console.error('[Session] 退出前保存失败:', error)
@@ -628,6 +632,42 @@ app.whenReady().then(() => {
   // 用 getMainWindowSafe 而非 getFocusedWindow —— 悬浮球聚焦时
   // getFocusedWindow 会返回悬浮球，CLI 命令就发错窗口了
   startSocketServer(() => getMainWindowSafe())
+
+  const localAppData = process.env.LOCALAPPDATA
+  if (process.platform === 'win32' && app.isPackaged && localAppData) {
+    win.once('ready-to-show', () => {
+      const visible = () => !win.isDestroyed() && !savingBeforeQuit && !isQuitting
+      void offerFirstRunInstall(rawFs, {
+        exe: process.execPath, localAppData, userData: app.getPath('userData'),
+      }, {
+        choose: async target => {
+          if (!visible()) return 'dismiss'
+          const { response } = await dialog.showMessageBox(win, {
+            type: 'question', title: '首次运行 ttmux', message: '如何运行 ttmux？',
+            detail: '安装会将完整程序复制到：\n' + target + '\n\n便携运行将直接使用当前目录，不复制文件。',
+            buttons: ['安装到本机', '便携运行'], defaultId: 1, cancelId: 1,
+          })
+          return !visible() ? 'dismiss' : response === 0 ? 'install' : 'portable'
+        },
+        copying: work => {
+          win.setProgressBar(2)
+          const finish = () => {
+            installInFlight = undefined
+            if (!win.isDestroyed()) win.setProgressBar(-1)
+          }
+          installInFlight = work.then(finish, finish)
+        },
+        installed: async exe => {
+          if (visible()) await dialog.showMessageBox(win, {
+            type: 'info', message: 'ttmux 已安装到本机',
+            detail: '当前会话继续运行。下次可从此处启动：\n' + exe,
+          })
+        },
+      }).catch(error => {
+        if (visible()) dialog.showErrorBox('ttmux 安装提示', String(error.message || error))
+      })
+    })
+  }
 
   // 创建系统托盘
   try {
