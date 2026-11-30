@@ -1,0 +1,65 @@
+name: Windows 原生安装升级验收
+
+on:
+  push:
+    branches: [codex/windows-install-1.0.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-update:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: 只读检出验收脚本
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: 核验输入并运行原生升级
+        shell: powershell
+        env:
+          TTMUX_RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $receipt = Join-Path $env:RUNNER_TEMP 'native-update-result.json'
+          try {
+              $base = 'https://github.com/basontam/ttmux/releases/download/qa-windows-installer-1.0.0'
+              $downloads = New-Item -Path (Join-Path $env:RUNNER_TEMP 'native-download') -ItemType Directory
+              foreach ($version in '0.8.7','1.0.0') {
+                  $name = "ttmux-$version-x64-setup.exe"
+                  curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output (Join-Path $downloads.FullName $name) "$base/$name"
+                  if ($LASTEXITCODE -ne 0) { throw "下载 QA 资产失败：$name，curl 退出码 $LASTEXITCODE" }
+              }
+              $options = @{
+                  Format       = 'NSIS'
+                  Before       = Join-Path $downloads.FullName 'ttmux-0.8.7-x64-setup.exe'
+                  After        = Join-Path $downloads.FullName 'ttmux-1.0.0-x64-setup.exe'
+                  BeforeSha256 = '8964ee6f6c56b85fb73b09efa891f5d1d2e12937f9cf9ef6ce9c3b54d81c473a'
+                  AfterSha256  = 'cd6e71dc473c16aef7ff297d8e6048657907b2ed28b55340ce256285a2d45b7c'
+                  EvidenceDir  = $env:RUNNER_TEMP
+              }
+              $config = & ./tests/native-update-sandbox.ps1 @options
+              $stage = Split-Path -Parent $config
+              & ./tests/native-update-guest.ps1 -GitHubStage $stage
+              Copy-Item -LiteralPath (Join-Path $stage 'results/result.json') -Destination $receipt
+              $result = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json
+              if ($result.status -ne 'passed') { throw $result.error }
+          } catch {
+              if (!(Test-Path -LiteralPath $receipt)) {
+                  @{status='failed'; error=$_.Exception.Message; commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID} |
+                      ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
+              }
+              throw
+          }
+
+      - name: 保留验收回执
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-update-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-update-result.json
+          retention-days: 7
+          if-no-files-found: warn
