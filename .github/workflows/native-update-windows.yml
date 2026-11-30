@@ -2,7 +2,7 @@ name: Windows 原生安装升级验收
 
 on:
   push:
-    branches: [codex/windows-install-1.0.0]
+    branches: [codex/windows-install-1.0.0-140b62a47863]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +30,8 @@ jobs:
               $downloads = New-Item -Path (Join-Path $env:RUNNER_TEMP 'native-download') -ItemType Directory
               foreach ($version in '0.8.7','1.0.0') {
                   $name = "ttmux-$version-x64-setup.exe"
-                  curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output (Join-Path $downloads.FullName $name) "$base/$name"
+                  $asset = if ($version -eq '1.0.0') { 'ttmux-1.0.0-x64-setup-140b62a47863.exe' } else { $name }
+                  curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output (Join-Path $downloads.FullName $name) "$base/$asset"
                   if ($LASTEXITCODE -ne 0) { throw "下载 QA 资产失败：$name，curl 退出码 $LASTEXITCODE" }
               }
               $options = @{
@@ -38,7 +39,7 @@ jobs:
                   Before       = Join-Path $downloads.FullName 'ttmux-0.8.7-x64-setup.exe'
                   After        = Join-Path $downloads.FullName 'ttmux-1.0.0-x64-setup.exe'
                   BeforeSha256 = '8964ee6f6c56b85fb73b09efa891f5d1d2e12937f9cf9ef6ce9c3b54d81c473a'
-                  AfterSha256  = 'cd6e71dc473c16aef7ff297d8e6048657907b2ed28b55340ce256285a2d45b7c'
+                  AfterSha256  = '140b62a47863157d463f0fc64fa04f3cac07dedbe9db3731c7396f4736bc90bb'
                   EvidenceDir  = $env:RUNNER_TEMP
               }
               $config = & ./tests/native-update-sandbox.ps1 @options
