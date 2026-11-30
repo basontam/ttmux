@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
 
       - name: 核验输入并运行原生升级
-        shell: powershell
+        shell: pwsh
         env:
           TTMUX_RUNNER_KIND: ${{ runner.environment }}
         run: |
@@ -43,7 +43,7 @@ jobs:
               }
               $config = & ./tests/native-update-sandbox.ps1 @options
               $stage = Split-Path -Parent $config
-              & ./tests/native-update-guest.ps1 -GitHubStage $stage
+              powershell.exe -NoProfile -NonInteractive -File ./tests/native-update-guest.ps1 -GitHubStage $stage
               Copy-Item -LiteralPath (Join-Path $stage 'results/result.json') -Destination $receipt
               $result = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json
               if ($result.status -ne 'passed') { throw $result.error }
