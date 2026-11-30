@@ -32,12 +32,15 @@ if (!(Test-Path -LiteralPath $outputDir) -or @(Get-ChildItem -LiteralPath $outpu
     throw '需要全新回执目录'
 }
 $report = [ordered]@{ status='failed'; user=[Environment]::UserName; installers=@() }
+$installerProcesses = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+$cleanupStart = $null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Save-Text($Path,$Text) { [IO.File]::WriteAllText($Path,$Text,$utf8) }
 function Install-Stage($Name,$Flags) {
     $installer = Join-Path $inputDir ($Name+'.exe')
     $started = [datetime]::UtcNow
     $proc = Start-Process -FilePath $installer -ArgumentList $Flags -PassThru -WindowStyle Hidden
+    $installerProcesses.Add($proc)
     $entry = [ordered]@{ stage=$Name; args=$Flags; installerPid=$proc.Id; startedUtc=$started.ToString('o') }
     $report.installers += $entry
     if (!$proc.WaitForExit(180000)) { throw "$Name 安装器超时" }
@@ -54,6 +57,35 @@ function Process-Snapshot {
         [pscustomobject]@{ pid=$p.ProcessId; parent=$p.ParentProcessId; session=$p.SessionId; ownerSid=$owner.Sid
             exe=$p.ExecutablePath; startedUtc=$p.CreationDate.ToUniversalTime().ToString('o') }
     }
+}
+function Test-AppProcesses($Since) {
+    Process-Snapshot | Where-Object { $_.exe -eq $exe -and $_.session -eq $hostSession -and
+        $_.ownerSid -eq $hostSid -and $_.startedUtc -and ([datetime]$_.startedUtc).ToUniversalTime() -ge $Since }
+}
+function Close-TestProcesses($Since) {
+    $stopped = @()
+    foreach ($installer in $installerProcesses) {
+        if (!$installer.HasExited) {
+            $installer.Kill()
+            if (!$installer.WaitForExit(5000)) { throw "测试安装器 PID $($installer.Id) 未退出" }
+            $stopped += $installer.Id
+        }
+    }
+    for ($attempt=0; $attempt -lt 4; $attempt++) {
+        foreach ($candidate in @(Test-AppProcesses $Since)) {
+            $proc = Get-Process -Id $candidate.pid -ErrorAction SilentlyContinue
+            if (!$proc -or $proc.HasExited -or $proc.Path -ne $exe -or $proc.SessionId -ne $candidate.session) { continue }
+            # PID 复核限定为本轮启动、同一安装路径和交互账户的测试进程。
+            $age = ($proc.StartTime.ToUniversalTime() - ([datetime]$candidate.startedUtc).ToUniversalTime()).TotalMilliseconds
+            if ([Math]::Abs($age) -gt 1) { continue }
+            $proc.Kill()
+            if (!$proc.WaitForExit(5000)) { throw "测试客户端 PID $($proc.Id) 未退出" }
+            $stopped += $candidate.pid
+        }
+        if (!@(Test-AppProcesses $Since).Count) { break }
+    }
+    $remaining = @(Test-AppProcesses $Since | ForEach-Object pid) + @($installerProcesses | Where-Object { !$_.HasExited } | ForEach-Object Id)
+    @{ checked=$true; stoppedPids=@($stopped); remainingPids=@($remaining) }
 }
 function Desktop-State {
     Add-Type -TypeDefinition @'
@@ -203,6 +235,11 @@ try {
     }
 
     $inno = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS'
+    if ($GitHubStage) {
+        $hostSession = (Get-Process -Id $PID).SessionId
+        $hostSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $cleanupStart = [datetime]::UtcNow
+    }
     if ($manifest.format -eq 'NSIS') { Install-Stage before "/S /currentuser /D=$dest" }
     else { Install-Stage before "$inno /DIR=""$dest"" /LOG=C:\TTMUX-Results\before.log" }
     if (App-Procs) { throw '旧版静默安装意外启动应用' }
@@ -253,6 +290,17 @@ try {
     $report.status = 'passed'
 } catch {
     $report.error = $_.Exception.Message
+} finally {
+    if ($cleanupStart) {
+        try {
+            $report.cleanup = Close-TestProcesses $cleanupStart
+            if (@($report.cleanup.remainingPids).Count) { throw '本轮测试进程仍在运行' }
+        } catch {
+            if ($report.status -eq 'passed') { $report.error = $_.Exception.Message }
+            $report.status = 'failed'
+            $report.cleanupError = $_.Exception.Message
+        }
+    }
 }
 Save-Text "$outputDir\result.pending" ($report | ConvertTo-Json -Depth 7)
 Move-Item -LiteralPath "$outputDir\result.pending" -Destination "$outputDir\result.json"
