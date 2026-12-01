@@ -2,8 +2,18 @@ name: Windows 原生安装升级验收
 
 on:
   push:
-    branches: [codex/windows-install-1.0.0-86435cb979eb]
+    branches: [codex/windows-brand-1.0.7-3c960dd7197c]
   workflow_dispatch:
+    inputs:
+      upgrade_case:
+        description: Windows 升级用例
+        type: choice
+        default: historical
+        options: [historical, brand]
+      brand_installer_sha256:
+        description: 品牌用例的 1.0.7 安装器 SHA-256
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -22,29 +32,47 @@ jobs:
         shell: pwsh
         env:
           TTMUX_RUNNER_KIND: ${{ runner.environment }}
+          NATIVE_UPDATE_CASE: ${{ inputs.upgrade_case }}
+          BRAND_INSTALLER_SHA256: ${{ inputs.brand_installer_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $receipt = Join-Path $env:RUNNER_TEMP 'native-update-result.json'
           try {
-              $base = 'https://github.com/basontam/ttmux/releases/download/qa-windows-installer-1.0.0'
+              if ($env:GITHUB_EVENT_NAME -eq 'push') {
+                  $env:NATIVE_UPDATE_CASE = 'brand'
+                  $env:BRAND_INSTALLER_SHA256 = '3c960dd7197c9577e4eb144ed790434b332df299168023c6612c294476225efd'
+              }
+              if ($env:NATIVE_UPDATE_CASE -eq 'brand') {
+                  if ($env:BRAND_INSTALLER_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw '品牌用例需要已核验的 1.0.7 安装器 SHA-256' }
+                  $tag = 'qa-windows-installer-1.0.7'
+                  $beforeName = 'ttmux-1.0.6-x64-setup.exe'
+                  $afterName = 'Claude-Remote-1.0.7-x64-setup.exe'
+                  $beforeSha256 = '8f9c1245359e66409c1832cde071a8280abe621bcfadbe082765fc92c2cda947'
+                  $afterSha256 = $env:BRAND_INSTALLER_SHA256
+              } else {
+                  $tag = 'qa-windows-installer-1.0.0'
+                  $beforeName = 'ttmux-0.8.7-x64-setup.exe'
+                  $afterName = 'ttmux-1.0.0-x64-setup-86435cb979eb.exe'
+                  $beforeSha256 = '8964ee6f6c56b85fb73b09efa891f5d1d2e12937f9cf9ef6ce9c3b54d81c473a'
+                  $afterSha256 = '86435cb979ebec2e2f864c62a173cf42eaf36314153032f3fef4291c8f384eca'
+              }
+              $base = "https://github.com/basontam/ttmux/releases/download/$tag"
               $downloads = New-Item -Path (Join-Path $env:RUNNER_TEMP 'native-download') -ItemType Directory
-              foreach ($version in '0.8.7','1.0.0') {
-                  $name = "ttmux-$version-x64-setup.exe"
-                  $asset = if ($version -eq '1.0.0') { 'ttmux-1.0.0-x64-setup-86435cb979eb.exe' } else { $name }
-                  curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output (Join-Path $downloads.FullName $name) "$base/$asset"
+              foreach ($name in $beforeName,$afterName) {
+                  curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output (Join-Path $downloads.FullName $name) "$base/$name"
                   if ($LASTEXITCODE -ne 0) { throw "下载 QA 资产失败：$name，curl 退出码 $LASTEXITCODE" }
               }
               $options = @{
                   Format       = 'NSIS'
-                  Before       = Join-Path $downloads.FullName 'ttmux-0.8.7-x64-setup.exe'
-                  After        = Join-Path $downloads.FullName 'ttmux-1.0.0-x64-setup.exe'
-                  BeforeSha256 = '8964ee6f6c56b85fb73b09efa891f5d1d2e12937f9cf9ef6ce9c3b54d81c473a'
-                  AfterSha256  = '86435cb979ebec2e2f864c62a173cf42eaf36314153032f3fef4291c8f384eca'
+                  Before       = Join-Path $downloads.FullName $beforeName
+                  After        = Join-Path $downloads.FullName $afterName
+                  BeforeSha256 = $beforeSha256
+                  AfterSha256  = $afterSha256
                   EvidenceDir  = $env:RUNNER_TEMP
               }
               $config = & ./tests/native-update-sandbox.ps1 @options
               $stage = Split-Path -Parent $config
-              powershell.exe -NoProfile -NonInteractive -File ./tests/native-update-guest.ps1 -GitHubStage $stage
+              powershell.exe -NoProfile -NonInteractive -File (Join-Path $stage 'input/guest.ps1') -GitHubStage $stage
               $guestExit = $LASTEXITCODE
               Copy-Item -LiteralPath (Join-Path $stage 'results/result.json') -Destination $receipt
               $result = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json

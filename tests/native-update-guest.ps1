@@ -36,6 +36,10 @@ $installerProcesses = New-Object 'System.Collections.Generic.List[System.Diagnos
 $cleanupStart = $null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Save-Text($Path,$Text) { [IO.File]::WriteAllText($Path,$Text,$utf8) }
+function Product-Name($Version) {
+    if ([version]$Version -ge [version]'1.0.7') { return 'Claude Remote' }
+    'ttmux'
+}
 function Install-Stage($Name,$Flags) {
     $installer = Join-Path $inputDir ($Name+'.exe')
     $started = [datetime]::UtcNow
@@ -47,8 +51,11 @@ function Install-Stage($Name,$Flags) {
     $entry.exitCode = $proc.ExitCode
     if ($proc.ExitCode -ne 0) { throw "$Name 安装器退出码 $($proc.ExitCode)" }
     $entry.exe = $exe
-    $entry.version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion.Trim()
+    $info = (Get-Item -LiteralPath $exe).VersionInfo
+    $entry.version = $info.ProductVersion.Trim()
+    $entry.productName = $info.ProductName.Trim()
     if (($entry.version.Split('.')[0..2] -join '.') -ne $manifest.$Name.version) { throw "$Name 安装后的程序版本不符" }
+    if ($entry.productName -ne (Product-Name $manifest.$Name.version)) { throw "$Name 安装后的产品名不符" }
 }
 function App-Procs { Get-Process -Name ttmux -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } }
 function Process-Snapshot {
@@ -136,7 +143,8 @@ function Confirm-Restart($Launch) {
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
     $ui = [System.Windows.Automation.AutomationElement]
     $tree = [System.Windows.Automation.TreeScope]
-    $title = New-Object System.Windows.Automation.PropertyCondition($ui::NameProperty,'ttmux — AI Terminal')
+    $windowTitle = if ((Product-Name $manifest.after.version) -eq 'Claude Remote') { 'Claude Remote' } else { 'ttmux — AI Terminal' }
+    $title = New-Object System.Windows.Automation.PropertyCondition($ui::NameProperty,$windowTitle)
     $limit = [datetime]::UtcNow.AddSeconds(60)
     do {
         $workbench = $ui::RootElement.FindFirst($tree::Children,$title)
@@ -170,16 +178,21 @@ function Registrations {
         foreach ($branch in 'SOFTWARE','SOFTWARE\WOW6432Node') {
             $key = "${hive}:\$branch\Microsoft\Windows\CurrentVersion\Uninstall\*"
             Get-ItemProperty $key -ErrorAction SilentlyContinue |
-                Where-Object DisplayName -Match '^ttmux(\s|$)' |
+                Where-Object { $_.DisplayName -match '^(ttmux|Claude Remote)(\s|$)' -or
+                    $_.PSChildName -eq '672ab535-4d96-5977-a86d-5bc9aa706217' } |
                 Select-Object DisplayName,DisplayVersion,UninstallString,PSChildName
         }
     }
 }
 function Shell-State($ExpectedVersion) {
+    $product = Product-Name $ExpectedVersion
+    $displayPattern = '^' + [regex]::Escape($product) + '(\s|$)'
+    $shortcut = $product + '.lnk'
     $entries = @(Registrations)
     if (!($entries | Where-Object DisplayVersion -eq $ExpectedVersion) -or
         @($entries | Where-Object DisplayVersion -ne $ExpectedVersion).Count) { throw '卸载记录版本异常' }
     foreach ($entry in $entries) {
+        if ($entry.DisplayName -notmatch $displayPattern) { throw "卸载记录产品名异常：$($entry.DisplayName)" }
         if ($entry.UninstallString -notmatch '^(?:"(?<exe>[^"]+\.exe)"|(?<exe>[^"].*?\.exe))(?:\s|$)' -or
             (Split-Path -Parent $Matches.exe) -ne $dest -or !(Test-Path -LiteralPath $Matches.exe -PathType Leaf)) {
             throw '卸载记录未指向实际安装目录中的卸载程序'
@@ -189,18 +202,26 @@ function Shell-State($ExpectedVersion) {
     $links = foreach ($special in 'DesktopDirectory','Programs','CommonDesktopDirectory','CommonPrograms') {
         $folder = [Environment]::GetFolderPath($special)
         if ($folder -and (Test-Path -LiteralPath $folder)) {
-            foreach ($lnk in Get-ChildItem -LiteralPath $folder -Filter 'ttmux.lnk' -File -Recurse) {
+            foreach ($lnk in Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -Recurse) {
+                if ($lnk.Name -notin 'ttmux.lnk','Claude Remote.lnk') { continue }
                 $target = $shell.CreateShortcut($lnk.FullName).TargetPath
                 if ($target -ne $exe) { throw "快捷方式目标异常：$target" }
-                @{ folder=$special; path=$lnk.FullName; target=$target }
+                @{ folder=$special; name=$lnk.Name; path=$lnk.FullName; target=$target }
             }
         }
     }
-    if (!@($links).Count) { throw '未找到客户端快捷方式' }
-    if ($manifest.format -eq 'NSIS' -and !($links | Where-Object {
+    if ($manifest.format -eq 'NSIS' -and ($links | Where-Object { $_.name -ne $shortcut })) {
+        throw "仍存在其他品牌的客户端快捷方式，预期为 $shortcut"
+    }
+    $expectedLinks = @($links | Where-Object { $_.name -eq $shortcut })
+    if (!$expectedLinks.Count) { throw "未找到客户端快捷方式 $shortcut" }
+    if ($manifest.format -eq 'NSIS' -and !($expectedLinks | Where-Object {
         $_.folder -in 'DesktopDirectory','CommonDesktopDirectory' -and
         (Split-Path -Parent $_.path) -eq [Environment]::GetFolderPath($_.folder)
-    })) { throw '未找到桌面根目录中指向当前安装的 ttmux.lnk' }
+    })) { throw "未找到桌面根目录中指向当前安装的 $shortcut" }
+    if ($brandUpgrade -and !($expectedLinks | Where-Object { $_.folder -in 'Programs','CommonPrograms' })) {
+        throw "未找到开始菜单中指向当前安装的 $shortcut"
+    }
     @{ uninstall=$entries; shortcuts=@($links) }
 }
 try {
@@ -208,14 +229,17 @@ try {
     $manifest = Get-Content (Join-Path $inputDir 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $report.format = $manifest.format
     if ($manifest.format -notin 'NSIS','Inno') { throw '未知安装器类型' }
-    if ($GitHubStage -and ($manifest.format -ne 'NSIS' -or $manifest.before.version -ne '0.8.7' -or
-        $manifest.after.version -ne '1.0.0')) { throw '托管验收要求 NSIS 0.8.7 升级到 1.0.0' }
+    $pair = "$($manifest.before.version)/$($manifest.after.version)"
+    $brandUpgrade = $manifest.format -eq 'NSIS' -and $pair -eq '1.0.6/1.0.7'
+    if ($GitHubStage -and ($manifest.format -ne 'NSIS' -or $pair -notin '0.8.7/1.0.0','1.0.6/1.0.7')) {
+        throw '托管验收仅支持 NSIS 0.8.7 → 1.0.0 或 1.0.6 → 1.0.7'
+    }
     $report.inputs = @()
     foreach ($stage in 'before','after') {
         $file = Get-Item -LiteralPath (Join-Path $inputDir ($stage+'.exe'))
         $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
         if ($sha -ne $manifest.$stage.sha256) { throw "$stage SHA256 不符" }
-        if ($GitHubStage -and ($file.VersionInfo.ProductName.Trim() -ne 'ttmux' -or
+        if ($manifest.format -eq 'NSIS' -and ($file.VersionInfo.ProductName.Trim() -ne (Product-Name $manifest.$stage.version) -or
             $file.VersionInfo.ProductVersion.Trim() -notin $manifest.$stage.version,($manifest.$stage.version+'.0'))) { throw "$stage 安装器产品或版本不符" }
         $report.inputs += @{ stage=$stage; version=$manifest.$stage.version; sha256=$sha; bytes=$file.Length }
     }
@@ -225,7 +249,7 @@ try {
     $settings = Join-Path $env:USERPROFILE '.ttmux'
     foreach ($path in $dest,$profile,$settings) { if (Test-Path $path) { throw "来宾路径不为空：$path" } }
     if (Get-Process -Name ttmux -ErrorAction SilentlyContinue) { throw '来宾已有 ttmux 进程' }
-    if (Registrations) { throw '来宾已有 ttmux 卸载记录' }
+    if (Registrations) { throw '来宾已有客户端卸载记录' }
     if ($GitHubStage) {
         $report.runner = @{ run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; commit=$env:GITHUB_SHA; image=$env:ImageVersion; session=(Get-Process -Id $PID).SessionId }
         # 只在托管临时机上限制被测程序出站，保留 Actions 自身的日志和回执上传。
@@ -279,6 +303,19 @@ try {
         $report.restart = @{ observed=$false; observationSeconds=10; expected='skipifsilent' }
     }
     $report.afterShell = Shell-State $manifest.after.version
+    if ($brandUpgrade) {
+        $guid = '672ab535-4d96-5977-a86d-5bc9aa706217'
+        foreach ($state in $report.beforeShell,$report.afterShell) {
+            if ($state.uninstall.Count -ne 1 -or $state.uninstall[0].PSChildName -ne $guid) {
+                throw '品牌升级没有沿用唯一的 NSIS 卸载注册'
+            }
+        }
+        $report.shortcutMigration = @{
+            from=@($report.beforeShell.shortcuts | ForEach-Object { $_.path })
+            to=@($report.afterShell.shortcuts | ForEach-Object { $_.path })
+            oldLinksAbsent=$true; uninstallGuid=$guid
+        }
+    }
     $saved = Get-Content $sessionFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $ws = $saved.workspaces[0]
     if ($ws.uuid -ne $id -or $ws.name -ne $name -or $ws.panes[0].type -ne 'browser' -or
